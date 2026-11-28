@@ -154,6 +154,9 @@ Source: "dist\magic_sqd\*"; DestDir: "{app}"; Excludes: "apk,files,usb_files,__p
 ; main_web.py:_ensure_webview2), если этот шаг установки почему-то не
 ; сработал (не было интернета и т.п.), и для этого ей нужна своя копия.
 Source: "assets\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+; Разрешает .NET Framework грузить Python.Runtime.dll, даже если папка программы перенесена/синхронизирована
+; (Zone.Identifier / Favorites / OneDrive — краш 28.11: Failed to resolve Python.Runtime.Loader.Initialize).
+Source: "assets\magic_sqd.exe.config"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

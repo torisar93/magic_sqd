@@ -593,6 +593,33 @@ def _ensure_renderer(base_dir: Path, title: str, force_qt: bool = False) -> dict
     return {"gui": "qt"}
 
 
+def _offer_qt_fallback_after_clr_error(base_dir: Path, title: str) -> bool:
+    """Предложить и установить резервный Qt-движок, если WinForms/.NET (pythonnet) упал на старте."""
+    from app import qt_fallback
+    import tkinter as tk
+    import tkinter.messagebox as messagebox
+
+    root = tk.Tk()
+    root.withdraw()
+    proceed = messagebox.askyesno(
+        title,
+        "Не удалось запустить графический движок Windows (.NET / WebView2).\n\n"
+        "Установить резервный движок отображения (~200 МБ, устанавливается один раз)? "
+        "Он работает без .NET и WebView2.",
+    )
+    root.destroy()
+    if not proceed:
+        return False
+
+    _log_step("скачиваю резервный Qt-движок после ошибки .NET/pythonnet...")
+    ok = qt_fallback.download_and_extract(base_dir, log=_log_step)
+    _log_step(f"qt fallback install ok={ok}")
+    if not ok:
+        return False
+    qt_fallback.prepare_sys_path(base_dir)
+    return True
+
+
 _MACOS_QUIT_OBSERVER = None  # ссылка на наблюдателя — см. _install_macos_quit_cleanup
 
 
@@ -743,33 +770,46 @@ def run(admin_mode: bool, log_prefix: str, title: str) -> None:
         _install_macos_quit_cleanup(_quit_cleanup)
 
     _log_step("webview.start()")
+    start_kwargs = dict(
+        debug=debug,
+        # Статические файлы фронтенда отдаём через встроенный loopback
+        # HTTP-сервер pywebview, а не прямо из file://. В постоянном
+        # профиле WebView2 file:// мог подхватывать устаревшие CSS/JS
+        # после обновления; отдельный локальный origin корректно
+        # инвалидирует эти ресурсы и не открывает приложение в сеть.
+        # Сам сервер уже запущен и проверен на готовность выше
+        # (_start_local_http_server_ready) — pywebview здесь видит
+        # http.global_server уже выставленным и не стартует повторно.
+        http_server=True,
+        # Без этого pywebview сам выбирает порт случайно на всём
+        # диапазоне 1023-65535 (см. _pick_safe_http_port выше) — и
+        # изредка попадает на порт из "чёрного списка" Chromium
+        # (ERR_UNSAFE_PORT), тогда WebView2 отказывается открывать
+        # страницу вообще. Подтверждённый реальный случай — окно
+        # показывало "Не удаётся открыть эту страницу" на порте 6668
+        # (диапазон IRC, 6665-6669, в списке небезопасных у Chromium).
+        http_port=http_port,
+        # Постоянный профиль не дал выигрыша в скорости, но на практике
+        # залипал на старых локальных CSS/JS между обновлениями. Для
+        # установщика важнее всегда открыть актуальный интерфейс.
+        private_mode=True,
+        storage_path=str(webview2_storage),
+    )
     try:
-        webview.start(
-            debug=debug,
-            # Статические файлы фронтенда отдаём через встроенный loopback
-            # HTTP-сервер pywebview, а не прямо из file://. В постоянном
-            # профиле WebView2 file:// мог подхватывать устаревшие CSS/JS
-            # после обновления; отдельный локальный origin корректно
-            # инвалидирует эти ресурсы и не открывает приложение в сеть.
-            # Сам сервер уже запущен и проверен на готовность выше
-            # (_start_local_http_server_ready) — pywebview здесь видит
-            # http.global_server уже выставленным и не стартует повторно.
-            http_server=True,
-            # Без этого pywebview сам выбирает порт случайно на всём
-            # диапазоне 1023-65535 (см. _pick_safe_http_port выше) — и
-            # изредка попадает на порт из "чёрного списка" Chromium
-            # (ERR_UNSAFE_PORT), тогда WebView2 отказывается открывать
-            # страницу вообще. Подтверждённый реальный случай — окно
-            # показывало "Не удаётся открыть эту страницу" на порте 6668
-            # (диапазон IRC, 6665-6669, в списке небезопасных у Chromium).
-            http_port=http_port,
-            # Постоянный профиль не дал выигрыша в скорости, но на практике
-            # залипал на старых локальных CSS/JS между обновлениями. Для
-            # установщика важнее всегда открыть актуальный интерфейс.
-            private_mode=True,
-            storage_path=str(webview2_storage),
-            **({"gui": renderer["gui"]} if renderer["gui"] else {}),
-        )
+        try:
+            webview.start(**start_kwargs, **({"gui": renderer["gui"]} if renderer["gui"] else {}))
+        except Exception as exc:
+            from app.startup_errors import is_winforms_clr_error
+            if sys.platform != "win32" or renderer["gui"] is not None or not is_winforms_clr_error(exc):
+                raise
+            # Краш 28.11 (Failed to resolve Python.Runtime.Loader.Initialize из clr_loader/netfx.py):
+            # WebView2 в реестре есть, но .NET/pythonnet не грузится. Резервный Qt-движок вообще не
+            # использует .NET и на такой машине запускается — предлагаем поставить его прямо сейчас.
+            _log_step(f"WinForms/.NET не запустился ({exc!r}) — предлагаю резервный Qt-движок")
+            if not _offer_qt_fallback_after_clr_error(base_dir, title):
+                raise
+            _log_step("повторный webview.start(gui='qt') после ошибки .NET/pythonnet")
+            webview.start(**start_kwargs, gui="qt")
     finally:
         _log_step("webview.start() returned (normal close)")
         # Сессию — на диск первым делом: kill-server ниже может занять до 15 с, и если за это время

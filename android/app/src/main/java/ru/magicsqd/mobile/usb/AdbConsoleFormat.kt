@@ -22,7 +22,15 @@ object AdbConsoleFormat {
      * вручную"). Без этого, например, "shell pm list packages" пытался бы
      * выполниться на устройстве как есть — команды "shell" там нет. */
     fun stripRedundantPrefix(command: String): String {
-        var result = command
+        // Мобильные клавиатуры (Samsung/Gboard/Xiaomi) часто заменяют «--» на длинное тире «—»/«–»
+        // (логи №20076, №20083, №20099: «pm disable-user —user 0 …» → Unknown package: —user).
+        var result = command.replace('—', '-').replace('–', '-')
+            .replace(Regex("(?<=\\s)-([a-zA-Z]{2,})\\b")) { m ->
+                // Если клавиатура заменила «--» на одно длинное тире «—» (теперь «-»):
+                // для известных длинных флагов (--user, --brief, --abi, --all) возвращаем «--».
+                val flag = m.groupValues[1]
+                if (flag in LONG_DASH_FLAGS) "--$flag" else m.value
+            }
         val lower = result.lowercase()
         if (lower == "adb") return ""
         if (lower.startsWith("adb shell ")) result = result.substring("adb shell ".length)
@@ -30,6 +38,8 @@ object AdbConsoleFormat {
         if (result.lowercase().startsWith("shell ")) result = result.substring("shell ".length)
         return result.trim()
     }
+
+    private val LONG_DASH_FLAGS = setOf("user", "brief", "all", "abi", "grant", "bypass-low-target-sdk-block")
 
     private val ERROR_TRANSLATIONS = listOf(
         "does not exist" to "Ошибка: указанный компонент (activity/сервис) не найден — проверьте, что " +

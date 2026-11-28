@@ -351,7 +351,18 @@ object AdbPermissions {
         if (!monkey.contains("Events injected: 1")) {
             val resolved = shellText("cmd package resolve-activity --brief -a android.intent.action.MAIN " +
                 "-c android.intent.category.LAUNCHER $pkg", log)
-            val component = resolved.lines().map { it.trim() }.lastOrNull { it.contains("/") && !it.contains(" ") }
+            var component = resolved.lines().map { it.trim() }
+                .lastOrNull { it.contains("/") && !it.contains(" ") && !it.contains("ResolverActivity") }
+            if (component == null) {
+                // На части прошивок (Tenet T4 / chery_t19fl3, разбор ИИ 24.11) resolve-activity отдаёт
+                // ResolverActivity или не находит activity без LAUNCHER — ищем activity самого пакета.
+                for (extraCat in listOf("-c android.intent.category.LAUNCHER ", "")) {
+                    val queried = shellText("cmd package query-activities --brief -a android.intent.action.MAIN $extraCat$pkg", log)
+                    component = queried.lines().map { it.trim() }
+                        .firstOrNull { it.startsWith("$pkg/") && !it.contains(" ") }
+                    if (component != null) break
+                }
+            }
             if (component == null && resolved.contains("No activity found")) {
                 // Monji (лог №5218): monkey отвечает лишь «bash arg: …», а «No activities found» туда не попадает.
                 log("Не удалось запустить: у приложения нет значка для запуска — оно работает в фоне " +

@@ -309,34 +309,36 @@ fun installApkOverAdb(
     log("Файл записан на устройство. Запускаю pm install -r $remotePath ...")
     AdbInstallProgress.installing()
 
-    // pm install для крупного APK (dexopt/верификация) может занимать заметно
-    // больше 5с по умолчанию — на Redmi Note 7 не уложился, вис ровно на ~5с.
-    var installResult = runAdbShellCommand(
-        transport, "pm install -r $remotePath", log, timeoutMs = 120000
-    )
-    var pmOutput = when (installResult) {
-        is AdbShellResult.Output -> installResult.text
-        is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
-        is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
-    }
-    if (needsUserFlag(pmOutput)) {
-        log("Прошивка требует флаг --user — повторяю pm install с --user current...")
-        installResult = runAdbShellCommand(
-            transport, "pm install --user current -r $remotePath", log, timeoutMs = 120000
+    try {
+        // pm install для крупного APK (dexopt/верификация) может занимать заметно
+        // больше 5с по умолчанию — на Redmi Note 7 не уложился, вис ровно на ~5с.
+        var installResult = runAdbShellCommand(
+            transport, "pm install -r $remotePath", log, timeoutMs = 120000
         )
-        pmOutput = when (installResult) {
+        var pmOutput = when (installResult) {
             is AdbShellResult.Output -> installResult.text
             is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
             is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
         }
-    }
+        if (needsUserFlag(pmOutput)) {
+            log("Прошивка требует флаг --user — повторяю pm install с --user current...")
+            installResult = runAdbShellCommand(
+                transport, "pm install --user current -r $remotePath", log, timeoutMs = 120000
+            )
+            pmOutput = when (installResult) {
+                is AdbShellResult.Output -> installResult.text
+                is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
+                is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
+            }
+        }
 
-    if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log) // best effort, на результат не влияет
-
-    return if (pmOutput.contains("Success", ignoreCase = true)) {
-        AdbInstallResult.Success(pmOutput.trim())
-    } else {
-        AdbInstallResult.Failed("pm install не вернул Success: ${pmOutput.trim()}")
+        return if (pmOutput.contains("Success", ignoreCase = true)) {
+            AdbInstallResult.Success(pmOutput.trim())
+        } else {
+            AdbInstallResult.Failed("pm install не вернул Success: ${pmOutput.trim()}")
+        }
+    } finally {
+        if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log) // best effort, на результат не влияет
     }
 }
 
@@ -363,41 +365,43 @@ fun installApkSpoofedOverAdb(
     log("Файл записан на устройство. Запускаю pm install -i (подмена установщика) $remotePath ...")
     AdbInstallProgress.installing()
 
-    var installResult = runAdbShellCommand(
-        transport, "pm install -i com.android.packageinstaller -t -g -r $remotePath", log, timeoutMs = 120000
-    )
-    var pmOutput = when (installResult) {
-        is AdbShellResult.Output -> installResult.text
-        is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
-        is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
-    }
-    val lower = pmOutput.lowercase()
-    if ("unknown option" in lower || "invalid_installer" in lower || "invalid installer" in lower) {
-        log("Флаг -i отклонён этой прошивкой — пробую pm install без подмены установщика")
-        installResult = runAdbShellCommand(transport, "pm install -t -g -r $remotePath", log, timeoutMs = 120000)
-        pmOutput = when (installResult) {
-            is AdbShellResult.Output -> installResult.text
-            is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
-            is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
-        }
-    } else if (needsUserFlag(pmOutput)) {
-        log("Прошивка требует флаг --user — повторяю pm install -i с --user current...")
-        installResult = runAdbShellCommand(
-            transport, "pm install --user current -i com.android.packageinstaller -t -g -r $remotePath", log, timeoutMs = 120000
+    try {
+        var installResult = runAdbShellCommand(
+            transport, "pm install -i com.android.packageinstaller -t -g -r $remotePath", log, timeoutMs = 120000
         )
-        pmOutput = when (installResult) {
+        var pmOutput = when (installResult) {
             is AdbShellResult.Output -> installResult.text
             is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
             is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
         }
-    }
+        val lower = pmOutput.lowercase()
+        if ("unknown option" in lower || "invalid_installer" in lower || "invalid installer" in lower) {
+            log("Флаг -i отклонён этой прошивкой — пробую pm install без подмены установщика")
+            installResult = runAdbShellCommand(transport, "pm install -t -g -r $remotePath", log, timeoutMs = 120000)
+            pmOutput = when (installResult) {
+                is AdbShellResult.Output -> installResult.text
+                is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
+                is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
+            }
+        } else if (needsUserFlag(pmOutput)) {
+            log("Прошивка требует флаг --user — повторяю pm install -i с --user current...")
+            installResult = runAdbShellCommand(
+                transport, "pm install --user current -i com.android.packageinstaller -t -g -r $remotePath", log, timeoutMs = 120000
+            )
+            pmOutput = when (installResult) {
+                is AdbShellResult.Output -> installResult.text
+                is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install отклонён: ${installResult.reason}")
+                is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install ошибка: ${installResult.reason}")
+            }
+        }
 
-    if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log) // best effort, на результат не влияет
-
-    return if (pmOutput.contains("Success", ignoreCase = true)) {
-        AdbInstallResult.Success(pmOutput.trim())
-    } else {
-        AdbInstallResult.Failed("pm install не вернул Success: ${pmOutput.trim()}")
+        return if (pmOutput.contains("Success", ignoreCase = true)) {
+            AdbInstallResult.Success(pmOutput.trim())
+        } else {
+            AdbInstallResult.Failed("pm install не вернул Success: ${pmOutput.trim()}")
+        }
+    } finally {
+        if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log) // best effort, на результат не влияет
     }
 }
 
@@ -418,32 +422,34 @@ fun installApkStreamOverAdb(
     log("Файл записан на устройство. Запускаю pm install -S ${apk.size} (поток) ...")
     AdbInstallProgress.installing()
 
-    var installResult = runAdbShellCommand(
-        transport, "cat $remotePath | pm install -S ${apk.size}", log, timeoutMs = 120000
-    )
-    var pmOutput = when (installResult) {
-        is AdbShellResult.Output -> installResult.text
-        is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install -S отклонён: ${installResult.reason}")
-        is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install -S ошибка: ${installResult.reason}")
-    }
-    if (needsUserFlag(pmOutput)) {
-        log("Прошивка требует флаг --user — повторяю pm install -S с --user current...")
-        installResult = runAdbShellCommand(
-            transport, "cat $remotePath | pm install --user current -S ${apk.size}", log, timeoutMs = 120000
+    try {
+        var installResult = runAdbShellCommand(
+            transport, "cat $remotePath | pm install -S ${apk.size}", log, timeoutMs = 120000
         )
-        pmOutput = when (installResult) {
+        var pmOutput = when (installResult) {
             is AdbShellResult.Output -> installResult.text
             is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install -S отклонён: ${installResult.reason}")
             is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install -S ошибка: ${installResult.reason}")
         }
-    }
+        if (needsUserFlag(pmOutput)) {
+            log("Прошивка требует флаг --user — повторяю pm install -S с --user current...")
+            installResult = runAdbShellCommand(
+                transport, "cat $remotePath | pm install --user current -S ${apk.size}", log, timeoutMs = 120000
+            )
+            pmOutput = when (installResult) {
+                is AdbShellResult.Output -> installResult.text
+                is AdbShellResult.Rejected -> return AdbInstallResult.Failed("pm install -S отклонён: ${installResult.reason}")
+                is AdbShellResult.Failed -> return AdbInstallResult.Failed("pm install -S ошибка: ${installResult.reason}")
+            }
+        }
 
-    if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log)
-
-    return if (pmOutput.contains("Success", ignoreCase = true)) {
-        AdbInstallResult.Success(pmOutput.trim())
-    } else {
-        AdbInstallResult.Failed("pm install -S не вернул Success: ${pmOutput.trim()}")
+        return if (pmOutput.contains("Success", ignoreCase = true)) {
+            AdbInstallResult.Success(pmOutput.trim())
+        } else {
+            AdbInstallResult.Failed("pm install -S не вернул Success: ${pmOutput.trim()}")
+        }
+    } finally {
+        if (!prePushed) runAdbShellCommand(transport, "rm -f $remotePath", log)
     }
 }
 

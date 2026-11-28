@@ -1249,6 +1249,15 @@ class InstallContext:
         else:
             self.install_apk_localinstall(path)
 
+    def _cleanup_remote_file(self, remote_path: str) -> None:
+        """Удалить временный APK с магнитолы после попытки установки (успешной или неудачной).
+        На Desay x9h (Jolion 2026, раздел /data всего 4,2 ГБ) неубранные APK в /data/local/tmp
+        копились до 1+ ГБ и вызывали INSTALL_FAILED_INSUFFICIENT_STORAGE (разбор диалогов ИИ 24.11)."""
+        try:
+            self.shell(f"rm -f {shlex.quote(remote_path)}", check=False)
+        except Exception:  # noqa: BLE001 — обрыв связи при уборке не должен затирать итог установки
+            pass
+
     def install_apk_pm(self, path, remote_dir="/sdcard/Download", extra_args=None):
         """Установка через adb push + "pm install" по пути на устройстве
         (без -r файла целиком через сам adb) — промежуточный способ между
@@ -1260,12 +1269,15 @@ class InstallContext:
         remote_path = f"{remote_dir.rstrip('/')}/{path.name}"
         self.log(f"Установка APK (adb push + pm install): {path.name}")
         self.push(path, remote_path)
-        extra = (" " + " ".join(extra_args)) if extra_args else ""
-        result = self.shell(f"pm install -r {shlex.quote(remote_path)}{extra}", check=False)
-        if "must have --user" in _completed_text(result).lower() and "--user" not in extra:
-            self.log("Прошивка требует флаг --user — повторяю pm install с --user current...")
-            result = self.shell(f"pm install --user current -r {shlex.quote(remote_path)}{extra}", check=False)
-        _check_pm_install_result(result)
+        try:
+            extra = (" " + " ".join(extra_args)) if extra_args else ""
+            result = self.shell(f"pm install -r {shlex.quote(remote_path)}{extra}", check=False)
+            if "must have --user" in _completed_text(result).lower() and "--user" not in extra:
+                self.log("Прошивка требует флаг --user — повторяю pm install с --user current...")
+                result = self.shell(f"pm install --user current -r {shlex.quote(remote_path)}{extra}", check=False)
+            _check_pm_install_result(result)
+        finally:
+            self._cleanup_remote_file(remote_path)
 
     def install_apk_stream(self, path, remote_dir="/sdcard/Download", extra_args=None):
         """Установка APK через "cat <файл на устройстве> | pm install -S
@@ -1282,13 +1294,16 @@ class InstallContext:
         remote_path = f"{remote_dir.rstrip('/')}/{path.name}"
         self.log(f"Установка APK (потоком через pm install -S): {path.name}")
         self.push(path, remote_path)
-        size = path.stat().st_size
-        extra = (" " + " ".join(extra_args)) if extra_args else ""
-        result = self.shell(f"cat {shlex.quote(remote_path)} | pm install -S {size}{extra}", check=False)
-        if "must have --user" in _completed_text(result).lower() and "--user" not in extra:
-            self.log("Прошивка требует флаг --user — повторяю pm install -S с --user current...")
-            result = self.shell(f"cat {shlex.quote(remote_path)} | pm install --user current -S {size}{extra}", check=False)
-        _check_pm_install_result(result)
+        try:
+            size = path.stat().st_size
+            extra = (" " + " ".join(extra_args)) if extra_args else ""
+            result = self.shell(f"cat {shlex.quote(remote_path)} | pm install -S {size}{extra}", check=False)
+            if "must have --user" in _completed_text(result).lower() and "--user" not in extra:
+                self.log("Прошивка требует флаг --user — повторяю pm install -S с --user current...")
+                result = self.shell(f"cat {shlex.quote(remote_path)} | pm install --user current -S {size}{extra}", check=False)
+            _check_pm_install_result(result)
+        finally:
+            self._cleanup_remote_file(remote_path)
 
     def install_apk_pm_spoofed(self, path, remote_dir="/data/local/tmp", extra_args=None):
         """adb push + "pm install -i com.android.packageinstaller -t -g -r"
@@ -1309,17 +1324,20 @@ class InstallContext:
         remote_path = f"{remote_dir.rstrip('/')}/{path.name}"
         self.log(f"Установка APK (adb push + pm install -i, Geely OneOS/NewEra): {path.name}")
         self.push(path, remote_path)
-        extra = (" " + " ".join(extra_args)) if extra_args else ""
-        quoted_remote_path = shlex.quote(remote_path)
-        result = self.shell(f"pm install -i com.android.packageinstaller -t -g -r {quoted_remote_path}{extra}", check=False)
-        text = ((result.stdout or "") + (result.stderr or "")).strip().lower()
-        if "unknown option" in text or "invalid_installer" in text or "invalid installer" in text:
-            self.log("Флаг -i отклонён этой прошивкой — пробую pm install без подмены установщика")
-            result = self.shell(f"pm install -t -g -r {quoted_remote_path}{extra}", check=False)
-        elif "must have --user" in text and "--user" not in extra:
-            self.log("Прошивка требует флаг --user — повторяю pm install -i с --user current...")
-            result = self.shell(f"pm install --user current -i com.android.packageinstaller -t -g -r {quoted_remote_path}{extra}", check=False)
-        _check_pm_install_result(result)
+        try:
+            extra = (" " + " ".join(extra_args)) if extra_args else ""
+            quoted_remote_path = shlex.quote(remote_path)
+            result = self.shell(f"pm install -i com.android.packageinstaller -t -g -r {quoted_remote_path}{extra}", check=False)
+            text = ((result.stdout or "") + (result.stderr or "")).strip().lower()
+            if "unknown option" in text or "invalid_installer" in text or "invalid installer" in text:
+                self.log("Флаг -i отклонён этой прошивкой — пробую pm install без подмены установщика")
+                result = self.shell(f"pm install -t -g -r {quoted_remote_path}{extra}", check=False)
+            elif "must have --user" in text and "--user" not in extra:
+                self.log("Прошивка требует флаг --user — повторяю pm install -i с --user current...")
+                result = self.shell(f"pm install --user current -i com.android.packageinstaller -t -g -r {quoted_remote_path}{extra}", check=False)
+            _check_pm_install_result(result)
+        finally:
+            self._cleanup_remote_file(remote_path)
 
     def install_apk_jdwp_whitelist(self, path, remote_dir="/data/local/tmp", extra_args=None) -> None:
         """Магнитолы Desay Semidrive x9h (Haval Jolion 2026 / TR01025, GWM Poer 2026 / TR4314 и родня):
@@ -1345,9 +1363,12 @@ class InstallContext:
             # OSError — таймаут/обрыв сокета JDWP: это отказ способа, а не повод ронять весь этап.
             raise AdbError(f"JDWP-патч белого списка не удался: {exc or type(exc).__name__}")
         self.push(path, remote_path)
-        extra = (" " + " ".join(extra_args)) if extra_args else ""
-        result = self.shell(f"pm install -r -t {shlex.quote(remote_path)}{extra}", check=False)
-        _check_pm_install_result(result)
+        try:
+            extra = (" " + " ".join(extra_args)) if extra_args else ""
+            result = self.shell(f"pm install -r -t {shlex.quote(remote_path)}{extra}", check=False)
+            _check_pm_install_result(result)
+        finally:
+            self._cleanup_remote_file(remote_path)
 
     def _jdwp_whitelist_packages(self, packages: list[str]) -> None:
         """pidof system_server → adb forward tcp:0 jdwp:<pid> → JDWP-патч mInstallWhiteList → снять forward.
