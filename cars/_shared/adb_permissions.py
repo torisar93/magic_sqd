@@ -557,7 +557,18 @@ def launch_main_activity(ctx, package: str) -> None:
         resolved = _shell_text(ctx, "cmd package resolve-activity --brief -a android.intent.action.MAIN "
                                     f"-c android.intent.category.LAUNCHER {package}")
         component = next((line.strip() for line in reversed(resolved.splitlines())
-                          if "/" in line and " " not in line.strip()), None)
+                          if "/" in line and " " not in line.strip()
+                          and "ResolverActivity" not in line), None)
+        if not component:
+            # На части прошивок (Tenet T4 / chery_t19fl3, разбор ИИ 24.11) resolve-activity отдаёт
+            # android/com.android.internal.app.ResolverActivity или пусто (например, у NS нет LAUNCHER) —
+            # ищем реальную activity самого пакета через query-activities.
+            for extra_cat in ("-c android.intent.category.LAUNCHER ", ""):
+                queried = _shell_text(ctx, f"cmd package query-activities --brief -a android.intent.action.MAIN {extra_cat}{package}")
+                component = next((line.strip() for line in queried.splitlines()
+                                  if line.strip().startswith(package + "/") and " " not in line.strip()), None)
+                if component:
+                    break
         if not component and "No activity found" in resolved:
             # Monji (лог №5218): monkey отвечает лишь «bash arg: …», а «No activities found» туда не попадает.
             ctx.log("Не удалось запустить: у приложения нет значка для запуска — оно работает в фоне "
