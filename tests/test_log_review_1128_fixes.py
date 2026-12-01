@@ -42,19 +42,36 @@ def test_python_runtime_loader_error_detected_and_friendly():
     assert broken_install_message(RuntimeError("generic failure")) is None
 
 
+def _load_uart_adb(monkeypatch, fake_ports, fake_serial=None):
+    """Загружает cars/_shared/uart_adb.py с подменой pyserial (в CI requirements-dev.txt нет pyserial)."""
+    import sys
+    import types
+
+    serial_mod = types.ModuleType("serial")
+    serial_mod.SerialException = RuntimeError
+    serial_mod.Serial = fake_serial or (lambda *a, **kw: None)
+    tools_mod = types.ModuleType("serial.tools")
+    list_ports_mod = types.ModuleType("serial.tools.list_ports")
+    list_ports_mod.comports = lambda: fake_ports
+    tools_mod.list_ports = list_ports_mod
+    serial_mod.tools = tools_mod
+    monkeypatch.setitem(sys.modules, "serial", serial_mod)
+    monkeypatch.setitem(sys.modules, "serial.tools", tools_mod)
+    monkeypatch.setitem(sys.modules, "serial.tools.list_ports", list_ports_mod)
+    return _load_shared("uart_adb")
+
+
 def test_uart_skips_intel_amt_sol_port(monkeypatch):
-    uart_adb = _load_shared("uart_adb")
     fake_ports = [
         SimpleNamespace(device="COM3", description="Intel(R) Active Management Technology - SOL (COM3)"),
     ]
-    monkeypatch.setattr(uart_adb.serial.tools.list_ports, "comports", lambda: fake_ports)
+    uart_adb = _load_uart_adb(monkeypatch, fake_ports)
     ctx = SimpleNamespace(log=lambda m: None, ask_choice=lambda *a, **kw: "COM3")
     with pytest.raises(RuntimeError, match="USB-UART переходник не найден"):
         uart_adb.open_uart(ctx, baudrate=921600)
 
 
 def test_uart_autopicks_usb_uart_ignoring_intel_amt(monkeypatch):
-    uart_adb = _load_shared("uart_adb")
     fake_ports = [
         SimpleNamespace(device="COM3", description="Intel(R) Active Management Technology - SOL (COM3)"),
         SimpleNamespace(device="COM5", description="USB-SERIAL CH340 (COM5)"),
@@ -66,8 +83,7 @@ def test_uart_autopicks_usb_uart_ignoring_intel_amt(monkeypatch):
         opened["baudrate"] = baudrate
         return "SERIAL_OK"
 
-    monkeypatch.setattr(uart_adb.serial.tools.list_ports, "comports", lambda: fake_ports)
-    monkeypatch.setattr(uart_adb.serial, "Serial", fake_serial)
+    uart_adb = _load_uart_adb(monkeypatch, fake_ports, fake_serial)
     logs = []
     ctx = SimpleNamespace(log=logs.append)
     assert uart_adb.open_uart(ctx, baudrate=921600) == "SERIAL_OK"
