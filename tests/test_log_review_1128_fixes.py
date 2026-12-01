@@ -131,3 +131,38 @@ def test_jdwp_and_spoofed_install_always_cleanup_remote_apk(tmp_path, monkeypatc
     with pytest.raises(AdbError):
         ctx.install_apk_pm_spoofed(apk)
     assert ("shell", "rm -f /data/local/tmp/test_app.apk") in cmds
+
+
+def test_video_file_types_valid_in_pywebview():
+    webview_util = pytest.importorskip("webview.util")
+    from app.web.api.car_editor_api import VIDEO_FILE_TYPES, _FILE_TYPE_LABELS_EN
+    for item in VIDEO_FILE_TYPES:
+        webview_util.parse_file_type(item)
+    for ru, en in _FILE_TYPE_LABELS_EN.items():
+        webview_util.parse_file_type(f"{en} (*.mp4)")
+
+
+def test_apk_package_handles_zip_unicode_decode_error(tmp_path):
+    """Лог №21868: ZIP с флагом UTF-8 (0x800) и не-UTF-8 именем файла внутри APK бросал UnicodeDecodeError."""
+    import io
+    import zipfile
+    from app.apk_package import read_package_name, why_unreadable
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("aaaaaaaaaaa", b"x")
+    raw = bytearray(buf.getvalue())
+    # Ставим бит UTF-8 (0x800) в central directory и портим последний байт имени на 0xc8
+    idx = raw.rfind(b"PK\x01\x02")
+    raw[idx + 8] |= 0x00
+    raw[idx + 9] |= 0x08
+    name_pos = idx + 46
+    raw[name_pos + 10] = 0xC8
+    apk = tmp_path / "bad_utf8.apk"
+    apk.write_bytes(bytes(raw))
+
+    with pytest.raises(UnicodeDecodeError):
+        zipfile.ZipFile(apk)
+    assert read_package_name(apk) is None
+    assert "повреждено" in why_unreadable(apk)
+

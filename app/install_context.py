@@ -1578,7 +1578,7 @@ class InstallContext:
                         shutil.copyfileobj(src, dst, 1 << 20)
                     total += info.file_size
                 return isa, lib_dir, total
-        except (OSError, zipfile.BadZipFile) as exc:
+        except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
             raise AdbError(f"не удалось прочитать библиотеки из «{apk.name}»: {exc}") from exc
 
     def _scratch_dir(self, name: str) -> Path:

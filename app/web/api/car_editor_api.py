@@ -43,11 +43,12 @@ from ...submit_config import get_submit_config
 APK_FILE_TYPES = ("APK (*.apk)", "Все файлы (*.*)")
 EXE_FILE_TYPES = ("Исполняемый файл (*.exe)", "Все файлы (*.*)")
 IMAGE_FILE_TYPES = ("Изображения (*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp)", "Все файлы (*.*)")
-VIDEO_FILE_TYPES = ("Видео H.264 (*.mp4)", "Все файлы (*.*)")
+VIDEO_FILE_TYPES = ("Видео MP4 (*.mp4)", "Все файлы (*.*)")
 ANY_FILE_TYPES = ("Все файлы (*.*)",)
 # Подписи типов файлов в системном окне выбора — у английской версии программы (с 1.1.4) по-английски.
+# Важно: pywebview.util.parse_file_type не допускает точку в описании («Видео H.264 (*.mp4)» падало с ValueError, лог №21149).
 _FILE_TYPE_LABELS_EN = {"Все файлы": "All files", "Исполняемый файл": "Executable", "Изображения": "Images",
-                        "Видео H.264": "H.264 video"}
+                        "Видео MP4": "MP4 video"}
 
 
 def _localized_file_types(types: tuple) -> tuple:

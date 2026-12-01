@@ -480,7 +480,7 @@ def _local_edit_superseded(marker_path: Path, model_rel: str, manifest: dict[str
     сервером правку, см. докстринг mark_local_edit)."""
     try:
         saved_at = json.loads(marker_path.read_text(encoding="utf-8")).get("saved_at")
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
     if not isinstance(saved_at, (int, float)):
         return False
@@ -727,7 +727,7 @@ def _known_models_path(base_dir: Path) -> Path:
 def _load_known_models(base_dir: Path) -> set[str]:
     try:
         data = json.loads(_known_models_path(base_dir).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return set()
     return set(data) if isinstance(data, list) else set()
 
@@ -857,7 +857,7 @@ def sync_early_access(base_dir: Path, cars_dir: Path, manifest: dict[str, dict] 
         try:
             if not marker_path.exists() or json.loads(marker_path.read_text(encoding="utf-8")) != marker:
                 marker_path.write_text(json.dumps(marker), encoding="utf-8")
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             marker_path.write_text(json.dumps(marker), encoding="utf-8")
         wanted.add(model_dir)
     for model_dir in _early_marker_dirs(cars_dir):
@@ -904,7 +904,7 @@ def _known_apks_path(base_dir: Path) -> Path:
 def _load_known_apks(base_dir: Path) -> set[str]:
     try:
         data = json.loads(_known_apks_path(base_dir).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return set()
     return set(data) if isinstance(data, list) else set()
 

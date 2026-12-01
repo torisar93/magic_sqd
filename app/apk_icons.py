@@ -172,7 +172,7 @@ def _extract_local(path: Path, base_dir: Path) -> str | None:
                     continue
                 data = archive.read(entry)
                 return f"data:{_MIME_BY_SUFFIX[suffix]};base64,{base64.b64encode(data).decode('ascii')}"
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, UnicodeDecodeError):
         return None
     return None
 

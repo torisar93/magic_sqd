@@ -133,7 +133,7 @@ def read_package_name(apk_path) -> str | None:
     """Имя пакета из .apk или None, если прочитать не удалось."""
     try:
         data = _manifest_bytes(Path(apk_path))
-    except (OSError, KeyError, zipfile.BadZipFile, zlib.error, struct.error):
+    except (OSError, KeyError, zipfile.BadZipFile, zlib.error, struct.error, UnicodeDecodeError):
         return None
     try:
         name = _package_from_binary_manifest(data)
@@ -159,6 +159,8 @@ def why_unreadable(apk_path) -> str:
         return f"файл не открылся ({type(exc).__name__})"
     except zipfile.BadZipFile:
         return "это не zip-архив APK"
+    except UnicodeDecodeError:
+        return "в архиве повреждено имя файла (кодировка)"
     if "AndroidManifest.xml" not in names:
         apks = [n for n in names if n.lower().endswith(".apk")]
         if apks:
