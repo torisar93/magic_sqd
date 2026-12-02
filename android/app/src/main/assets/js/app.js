@@ -3131,7 +3131,7 @@
     const title = { files: "Запись файлов на флешку", flag: "Запись файла на флешку", prep_flag: "Запись файла на флешку", password: "Получение пароля ADB" }[kind] || "Работа с флешкой";
     if (labInstallBusy) { log(`«${title}» не началась: ещё идёт другая операция.`, false, true); return false; }
     if (!usbConnected) {
-      if (usbNeedsFormat) {
+      if (typeof usbNeedsFormat !== "undefined" && usbNeedsFormat) {
         log(`«${title}» не началась: флешку сначала нужно отформатировать в FAT32.`, false, true);
         usbStatusEl.textContent = "Сначала нажмите «Форматировать флешку» ниже";
         const opts = document.querySelector(".usb-device-options");
