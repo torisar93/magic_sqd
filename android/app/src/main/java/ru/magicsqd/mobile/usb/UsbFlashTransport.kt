@@ -4,10 +4,15 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.SharedPreferences
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbEndpoint
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Process
 import androidx.annotation.RequiresApi
 import me.jahnen.libaums.core.UsbMassStorageDevice
+import me.jahnen.libaums.core.usb.UsbCommunication
 import me.jahnen.libaums.core.usb.UsbCommunicationFactory
 import org.json.JSONObject
 import ru.magicsqd.mobile.BuildConfig
@@ -86,6 +91,35 @@ internal object FlashTransports {
                 UsbCommunicationFactory.underlyingUsbCommunication =
                     UsbCommunicationFactory.UnderlyingUsbCommunication.DEVICE_CONNECTION_SYNC
             }
+        }
+    }
+
+    /** Создаёт сырой UsbCommunication тем же способом (libusb или стандартный Android) под общим factoryLock. */
+    fun createCommunication(
+        usbManager: UsbManager,
+        usbDevice: UsbDevice,
+        usbInterface: UsbInterface,
+        outEndpoint: UsbEndpoint,
+        inEndpoint: UsbEndpoint,
+        transport: FlashTransport,
+    ): UsbCommunication = synchronized(factoryLock) {
+        if (transport == FlashTransport.LIBUSB) {
+            if (!creatorRegistered) {
+                UsbCommunicationFactory.registerCommunication(LibusbCommunicationCreator())
+                creatorRegistered = true
+            }
+            UsbCommunicationFactory.underlyingUsbCommunication = UsbCommunicationFactory.UnderlyingUsbCommunication.OTHER
+        } else {
+            UsbCommunicationFactory.underlyingUsbCommunication =
+                UsbCommunicationFactory.UnderlyingUsbCommunication.DEVICE_CONNECTION_SYNC
+        }
+        try {
+            UsbCommunicationFactory.createUsbCommunication(
+                usbManager, usbDevice, usbInterface, outEndpoint, inEndpoint,
+            )
+        } finally {
+            UsbCommunicationFactory.underlyingUsbCommunication =
+                UsbCommunicationFactory.UnderlyingUsbCommunication.DEVICE_CONNECTION_SYNC
         }
     }
 

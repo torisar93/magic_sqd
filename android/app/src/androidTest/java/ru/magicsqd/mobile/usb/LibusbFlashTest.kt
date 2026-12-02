@@ -232,10 +232,7 @@ class LibusbFlashTest {
     private fun prefs() = context.getSharedPreferences("usb_flash_transport", Context.MODE_PRIVATE)
 
     private fun currentCommunication(): UsbCommunication {
-        val deviceField = UsbFlashSession::class.java.getDeclaredField("device").apply { isAccessible = true }
-        val device = deviceField.get(null) as UsbMassStorageDevice
-        val field = UsbMassStorageDevice::class.java.getDeclaredField("usbCommunication").apply { isAccessible = true }
-        return field.get(device) as UsbCommunication
+        return checkNotNull(UsbFlashSession.activeCommunication()) { "UsbFlashSession has no active communication" }
     }
 
     companion object {

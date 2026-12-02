@@ -36,7 +36,7 @@ def test_broken_flash_is_reconnected_before_the_next_operation():
     assert 'message?.contains("MAX_RECOVERY_ATTEMPTS") == true) broken = true' in _block(session, "fun noteFailure(")
     disconnect = _block(session, "fun disconnect()")
     assert "device?.close()" in disconnect and "broken = false" in disconnect
-    remount = _block(_code(KOTLIN / "WebBridge.kt"), "private fun remountIfReplugged()")
+    remount = _block(_code(KOTLIN / "WebBridge.kt"), "private fun remountIfReplugged(")
     assert "UsbFlashSession.broken ->" in remount and "connectFlashAndReport()" in remount
     password = _block(_code(KOTLIN / "WebBridge.kt"), "private fun qrAdbGetPassword()")
     assert password.count("UsbFlashSession.noteFailure(e.message)") == 2

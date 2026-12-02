@@ -39,12 +39,12 @@ def test_flash_operations_reconnect_after_replug():
     for signature in ("private fun usbRunStage(", "private fun qrAdbWritePrepFlag(", "private fun qrAdbWriteFlag(",
                       "private fun qrAdbGetPassword(", "private fun usbFormat("):
         body = _function(bridge, signature)
-        assert "remountIfReplugged()" in body, signature
+        assert "remountIfReplugged(" in body, signature
         # переподключение — до первого обращения к флешке
-        first_use = min(i for i in (body.find("requireFs()"), body.find("capacityBytes()"), body.find("writeUsbStage("),
-                                    body.find("writeQrAdbPrepFlag("), body.find("writeQrAdbFlag("),
-                                    body.find("readQrAdbBugreportZip(")) if i != -1)
-        assert body.index("remountIfReplugged()") < first_use, signature
+        first_use = min(i for i in (body.find("requireFs()"), body.find("capacityBytes()"), body.find("formatDisk("),
+                                    body.find("writeUsbStage("), body.find("writeQrAdbPrepFlag("),
+                                    body.find("writeQrAdbFlag("), body.find("readQrAdbBugreportZip(")) if i != -1)
+        assert body.index("remountIfReplugged(") < first_use, signature
     # «Подключить» и переподключение шлют в интерфейс один и тот же итог
     assert "private fun usbConnect() = runExclusive(::onBusy) { connectFlashAndReport() }" in bridge
 
@@ -150,11 +150,12 @@ def test_no_certificates_on_installed_app_says_already_installed():
 
 def test_corrupted_flash_does_not_crash_the_app():
     # Логи №3807, №3833: испорченная таблица FAT — libaums копил цепочку кластеров до OutOfMemoryError (не Exception),
-    # программа падала. Теперь — понятная ошибка, окно «Флешка повреждена» (user_errors.js, flash_corrupted).
+    # программа падала. Теперь OutOfMemoryError перехватывается при инспекции диска и переводит флешку в NeedsFormat,
+    # чтобы техник мог прямо в приложении переразбить и отформатировать её в MBR + FAT32 (без отката libusb).
+    partitioning = _code(KOTLIN / "usb/UsbFlashPartitioning.kt")
+    inspect = partitioning[partitioning.index("internal fun inspectDisk("):partitioning.index("private data class ParsedTable")]
+    assert "catch (_: OutOfMemoryError)" in inspect and "corruptedFat = true" in inspect
+    assert "DiskInspection.NeedsFormat(" in inspect
     session = _code(KOTLIN / "usb/UsbFlashSession.kt")
-    # С 18.10 подключение — общим mount() для libusb и прежнего способа; испорченная FAT — без отката на прежний.
-    mount = _function(session, "private fun mount(")
-    assert "catch (e: OutOfMemoryError)" in mount and "closeQuietly(target)" in mount and "FLASH_CORRUPTED" in mount
-    connect = _function(session, "fun connectBlocking(")
-    assert "if (error.message == FLASH_CORRUPTED) return viaLibusb" in connect
-    assert 'const val FLASH_CORRUPTED = "Флешка повреждена: её файловая система испорчена' in session
+    connect = _function(session, "fun connectDetailed(")
+    assert "viaLibusb is UsbConnectOutcome.Mounted || viaLibusb is UsbConnectOutcome.NeedsFormat" in connect

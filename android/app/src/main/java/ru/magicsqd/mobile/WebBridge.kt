@@ -26,6 +26,7 @@ import ru.magicsqd.mobile.usb.MdnsResolve
 import ru.magicsqd.mobile.usb.NetworkScan
 import ru.magicsqd.mobile.usb.PyCtxBridge
 import ru.magicsqd.mobile.usb.StageRunResult
+import ru.magicsqd.mobile.usb.UsbConnectOutcome
 import ru.magicsqd.mobile.usb.UsbFlashSession
 import ru.magicsqd.mobile.usb.readQrAdbBugreportZip
 import ru.magicsqd.mobile.usb.scanUsbStageItems
@@ -395,7 +396,11 @@ class WebBridge(private val context: Context, private val webView: WebView) {
                     AskInputBroker.resolve(args.getString("requestId"), args.getString("value"))
                     "{}"
                 }
-                "usb_is_mounted" -> JSONObject().put("mounted", UsbFlashSession.isMounted).toString()
+                "usb_is_mounted" -> JSONObject()
+                    .put("mounted", UsbFlashSession.isMounted)
+                    .put("needs_format", UsbFlashSession.needsFormat)
+                    .put("disk_capacity", UsbFlashSession.diskBytes)
+                    .toString()
                 "usb_connect" -> { usbConnect(); "{}" }
                 "usb_disconnect" -> { UsbFlashSession.disconnect(); "{}" }
                 "usb_format" -> { usbFormat(args); "{}" }
@@ -1863,18 +1868,26 @@ class WebBridge(private val context: Context, private val webView: WebView) {
      * этапами мастера, как AdbSession для ADB. */
     private fun usbConnect() = runExclusive(::onBusy) { connectFlashAndReport() }
 
-    private fun connectFlashAndReport(): Result<FileSystem> {
-        val result = UsbFlashSession.connectBlocking(context, ::pushAdbLog)
-        val event = result.fold(
-            onSuccess = { fs ->
-                JSONObject().put("mounted", true)
-                    .put("label", fs.volumeLabel ?: "")
-                    .put("capacity", fs.capacity)
-            },
-            onFailure = { e -> JSONObject().put("mounted", false).put("reason", e.message) },
-        )
+    private fun connectFlashAndReport(): UsbConnectOutcome {
+        val outcome = UsbFlashSession.connectDetailed(context, ::pushAdbLog)
+        val event = when (outcome) {
+            is UsbConnectOutcome.Mounted -> JSONObject()
+                .put("mounted", true)
+                .put("needs_format", false)
+                .put("label", outcome.fs.volumeLabel ?: "")
+                .put("capacity", outcome.fs.capacity)
+            is UsbConnectOutcome.NeedsFormat -> JSONObject()
+                .put("mounted", false)
+                .put("needs_format", true)
+                .put("disk_capacity", outcome.diskBytes)
+                .put("reason", outcome.reason)
+            is UsbConnectOutcome.Failed -> JSONObject()
+                .put("mounted", false)
+                .put("needs_format", false)
+                .put("reason", outcome.reason)
+        }
         pushEvent(JSONObject().put("kind", "usb_connect_result").put("result", event))
-        return result
+        return outcome
     }
 
     /** Перед каждой операцией с флешкой: если её вынимали (носили в магнитолу) и вставили снова, сессия держит
@@ -1884,27 +1897,41 @@ class WebBridge(private val context: Context, private val webView: WebView) {
      * вставлена сейчас. То же — если в прошлый раз флешка перестала отвечать (UsbFlashSession.broken): на старом
      * подключении запись падала сразу, «0 из 25 файлов за 0 с» (лог №1779). null — флешка готова (или не была
      * подключена — это проверит сама операция). */
-    private fun remountIfReplugged(): String? {
-        if (!UsbFlashSession.isMounted) return null
+    private fun remountIfReplugged(allowNeedsFormat: Boolean = false): String? {
+        if (!UsbFlashSession.isAttached) return null
         pushAdbLog(when {
             !UsbFlashSession.isStillAttached(context) -> "Флешку вынимали — подключаюсь к ней заново..."
             UsbFlashSession.broken -> "Флешка перестала отвечать в прошлый раз — подключаюсь к ней заново..."
             else -> return null
         })
-        return connectFlashAndReport().exceptionOrNull()?.let { it.message ?: "не удалось подключить флешку" }
+        return when (val outcome = connectFlashAndReport()) {
+            is UsbConnectOutcome.Mounted -> null
+            is UsbConnectOutcome.NeedsFormat -> if (allowNeedsFormat) null else outcome.reason
+            is UsbConnectOutcome.Failed -> outcome.reason
+        }
     }
 
-    /** Полное форматирование в FAT32 (см. UsbFlashFormat.kt) — ЗАТИРАЕТ
-     * содержимое, отдельное явное действие техника, не часть автоматического
-     * потока "usb"-этапа (см. UsbFlashSession.format). */
+    /** Полное переразбиение и форматирование всего накопителя в MBR + FAT32 (см. UsbFlashFormat.kt) — ЗАТИРАЕТ
+     * всё содержимое и старые разделы (GPT/EFI/exFAT/NTFS), отдельное явное действие техника. */
     private fun usbFormat(args: JSONObject) {
         val label = args.optString("label", "MAGICSQD")
         runExclusive(::onBusy) {
             val event = try {
-                remountIfReplugged()?.let { throw IllegalStateException(it) }
-                val capacity = UsbFlashSession.capacityBytes()
-                UsbFlashSession.format(capacity, label, ::pushAdbLog).fold(
-                    onSuccess = { JSONObject().put("success", true) },
+                remountIfReplugged(allowNeedsFormat = true)?.let { throw IllegalStateException(it) }
+                if (!UsbFlashSession.isAttached) {
+                    when (val outcome = connectFlashAndReport()) {
+                        is UsbConnectOutcome.Failed -> throw IllegalStateException(outcome.reason)
+                        else -> Unit
+                    }
+                }
+                UsbFlashSession.formatDisk(label, ::pushAdbLog).fold(
+                    onSuccess = { fs ->
+                        JSONObject()
+                            .put("success", true)
+                            .put("mounted", true)
+                            .put("label", fs.volumeLabel ?: "")
+                            .put("capacity", fs.capacity)
+                    },
                     onFailure = { e -> JSONObject().put("success", false).put("reason", e.message) },
                 )
             } catch (e: Exception) {

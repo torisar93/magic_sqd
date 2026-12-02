@@ -105,7 +105,7 @@ def test_every_flash_operation_falls_back_to_the_standard_way():
         assert "UsbFlashSession.retryOverStandard(" in body[:body.index("StageRunResult.Success")]
     qr = (USB / "UsbFlashQrAdb.kt").read_text(encoding="utf-8")
     assert qr.count("UsbFlashSession.retryOverStandard(") == 2
-    assert "fallBack(IOException(result.reason), \"форматировании\", log)" in session
+    assert "fallBackForFormat(IOException(result.reason), log)" in session
     # способ связи — в журнале у подключения и у итога записи
     assert "FlashTransports.title(via)" in session
     bridge = (ANDROID / "app/src/main/java/ru/magicsqd/mobile/WebBridge.kt").read_text(encoding="utf-8")

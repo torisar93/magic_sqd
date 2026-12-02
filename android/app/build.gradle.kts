@@ -75,6 +75,10 @@ android {
     buildFeatures {
         buildConfig = true  // MSQD_BUILD_SECRET (см. defaultConfig.buildConfigField)
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -116,6 +120,7 @@ dependencies {
     // desktop, где для этого вшит минимальный JRE — см. tools/jre_minimal/).
     implementation("com.android.tools.build:apksig:8.7.3")
 
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

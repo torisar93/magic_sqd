@@ -1009,6 +1009,7 @@
   // Модели без _wizard_spec.json (написанные вручную) показывают заглушку.
   let adbConnected = false;
   let usbConnected = false;
+  let usbNeedsFormat = false;
   // Состояние этапа "qr_adb" (см. renderQrAdbStage/onQrAdbWriteResult/
   // onQrAdbPasswordResult) — храним отдельно от stage, а не мутируем уже
   // отрисованный DOM из обработчика события: та же схема, что и у
@@ -1486,22 +1487,34 @@
     const operationStatus=document.querySelector('.flow-operation-detail');if(operationStatus&&!operationStatus.closest('.flow-action-card'))operationStatus.textContent=event.line;
   }
 
-  function setUsbStatus(connected, text) {
+  function formatUsbCapacity(bytes) {
+    const num = Number(bytes || 0);
+    if (num >= 1024 ** 3) return `${(num / 1024 ** 3).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ГБ`;
+    if (num >= 1024 ** 2) return `${Math.round(num / 1024 ** 2)} МБ`;
+    return `${num} Б`;
+  }
+
+  function setUsbStatus(connected, text, needsFormat = false) {
     usbConnected = connected;
+    usbNeedsFormat = !connected && !!needsFormat;
     usbStatusEl.textContent = text.replace(/^Флешка:\s*/, "");
     usbStatusEl.classList.toggle("connected", connected);
     usbConnectBtn.replaceChildren(usbStageIcon(connected ? "refresh" : "usb"), el("span", { text: connected ? "Переподключить" : "Подключить" }));
     usbConnectBtn.setAttribute("aria-label", connected ? "Переподключить флешку" : "Подключить флешку");
     usbConnectBtn.title = connected ? "Переподключить флешку" : "Подключить флешку";
     usbConnectBtn.disabled = !!usbOperation;
-    usbFormatBtn.disabled = !connected || !!usbOperation;
+    usbFormatBtn.disabled = (!connected && !usbNeedsFormat) || !!usbOperation;
     const page = document.querySelector(".usb-stage");
     if (page) page.dataset.connected = String(connected);
+    if (usbNeedsFormat) {
+      const opts = document.querySelector(".usb-device-options");
+      if (opts) opts.open = true;
+    }
   }
 
   function onUsbConnect() {
     if (labInstallBusy) return;
-    setUsbStatus(false, "Флешка: подключаюсь...");
+    setUsbStatus(false, "Флешка: подключаюсь...", false);
     usbConnectBtn.disabled = true;
     openStageRun({
       title: "Подключение флешки", icon: "usb", tag: "usb-connect",
@@ -1511,7 +1524,7 @@
     try { Bridge.call("usb_connect", {}); }
     catch (error) {
       const message = error.message || String(error);
-      setUsbStatus(false, `Не удалось подключиться: ${message}`);
+      setUsbStatus(false, `Не удалось подключиться: ${message}`, false);
       finishRun({ success: false, message }, () => {}, "usb-connect");
     }
   }
@@ -1519,23 +1532,27 @@
   function onUsbConnectResult(event) {
     const r = event.result || {};
     if (r.mounted) {
-      const bytes = Number(r.capacity || 0);
-      const capacity = bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ГБ` : `${Math.round(bytes / 1024 ** 2)} МБ`;
-      setUsbStatus(true, `${r.label || "Без метки"} · ${capacity}`);
+      const capacity = formatUsbCapacity(r.capacity);
+      setUsbStatus(true, `${r.label || "Без метки"} · ${capacity}`, false);
       log("Флешка смонтирована.");
       finishRun({ success: true, message: `Флешка подключена: ${r.label || "без метки"} · ${capacity}.` }, () => {}, "usb-connect");
+    } else if (r.needs_format) {
+      const capacity = r.disk_capacity ? ` (${formatUsbCapacity(r.disk_capacity)})` : "";
+      setUsbStatus(false, `Подключена${capacity} — нужно отформатировать в FAT32`, true);
+      log(r.reason || "Флешка подключена, но требуется форматирование в FAT32.");
+      finishRun({ success: false, message: r.reason || "Флешка не в FAT32 — нажмите «Форматировать флешку»." }, () => {}, "usb-connect");
     } else {
-      setUsbStatus(false, "Флешка: не подключена");
+      setUsbStatus(false, "Флешка: не подключена", false);
       log(`Флешка: не удалось подключиться — ${r.reason || "?"}`);
       finishRun({ success: false, message: r.reason || "Не удалось подключить флешку." }, () => {}, "usb-connect");
     }
   }
 
   function onUsbFormat() {
-    if (!usbConnected) { log("Сначала подключи флешку."); return; }
+    if (!usbConnected && !usbNeedsFormat) { log("Сначала подключи флешку."); return; }
     confirmDialog(
       "Форматировать флешку?",
-      "Все данные на флешке будут БЕЗВОЗВРАТНО удалены. Продолжить?",
+      "Все данные и старые разделы на флешке будут БЕЗВОЗВРАТНО удалены, будет создан один чистый раздел FAT32 (MBR). Продолжить?",
       () => {
         log("Форматирую флешку...");
         openStageRun({
@@ -1554,10 +1571,14 @@
 
   function onUsbFormatResult(event) {
     const r = event.result || {};
+    if (r.success && r.mounted) {
+      const capacity = formatUsbCapacity(r.capacity);
+      setUsbStatus(true, `${r.label || "Без метки"} · ${capacity}`, false);
+    }
     log(r.success ? "Флешка отформатирована." : `Ошибка форматирования: ${r.reason || "?"}`);
     finishRun({
       success: !!r.success,
-      message: r.success ? "Флешка отформатирована в FAT32 и готова к записи." : (r.reason || "Не удалось отформатировать флешку."),
+      message: r.success ? "Флешка отформатирована в FAT32 (MBR) и готова к записи." : (r.reason || "Не удалось отформатировать флешку."),
     }, () => {}, "usb-format");
   }
 
@@ -3021,18 +3042,20 @@
       usbFormatBtn.title = "Форматировать флешку";
       usbBarEl.replaceChildren(usbStageIcon("usb"), details, controls);
     }
-    usbFormatBtn.disabled = !usbConnected || !!usbOperation;
+    usbFormatBtn.disabled = (!usbConnected && !usbNeedsFormat) || !!usbOperation;
     usbConnectBtn.disabled = !!usbOperation;
     page.append(usbBarEl);
   }
 
   function appendUsbOptions(page) {
-    page.append(el("details", { class: "usb-device-options" }, [
+    const opts = el("details", { class: "usb-device-options" }, [
       el("summary", { text: "Параметры флешки" }),
       el("div", { class: "usb-device-options-body" }, [
-        el("p", { text: "Форматирование удалит все данные с накопителя." }), usbFormatBtn,
+        el("p", { text: "Форматирование удалит все данные и разделы на накопителе и создаст чистый FAT32 (MBR)." }), usbFormatBtn,
       ]),
-    ]));
+    ]);
+    if (usbNeedsFormat) opts.open = true;
+    page.append(opts);
   }
 
   function openUsbInstructions(stage, heading = "Шаги на магнитоле") {
@@ -3108,6 +3131,15 @@
     const title = { files: "Запись файлов на флешку", flag: "Запись файла на флешку", prep_flag: "Запись файла на флешку", password: "Получение пароля ADB" }[kind] || "Работа с флешкой";
     if (labInstallBusy) { log(`«${title}» не началась: ещё идёт другая операция.`, false, true); return false; }
     if (!usbConnected) {
+      if (usbNeedsFormat) {
+        log(`«${title}» не началась: флешку сначала нужно отформатировать в FAT32.`, false, true);
+        usbStatusEl.textContent = "Сначала нажмите «Форматировать флешку» ниже";
+        const opts = document.querySelector(".usb-device-options");
+        if (opts) opts.open = true;
+        usbFormatBtn.focus({ preventScroll: true });
+        usbFormatBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return false;
+      }
       log(`«${title}» не началась: флешка не подключена.`, false, true);
       usbStatusEl.textContent = "Сначала подключите флешку к телефону";
       usbConnectBtn.focus({ preventScroll: true });

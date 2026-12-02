@@ -1,6 +1,9 @@
 package ru.magicsqd.mobile.usb
 
+import me.jahnen.libaums.core.driver.BlockDeviceDriver
 import me.jahnen.libaums.core.partition.Partition
+import me.jahnen.libaums.core.partition.PartitionTableEntry
+import me.jahnen.libaums.core.partition.PartitionTableFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -34,9 +37,15 @@ import java.nio.ByteOrder
  * успехом.
  */
 
-private const val BYTES_PER_SECTOR = 512
-private const val RESERVED_SECTORS = 32
-private const val NUM_FATS = 2
+internal const val BYTES_PER_SECTOR = 512
+internal const val RESERVED_SECTORS = 32
+internal const val NUM_FATS = 2
+internal const val MBR_PARTITION_START_LBA = 2048L
+private const val MBR_TYPE_FAT32_LBA = 0x0C
+private const val FAT32_MIN_CLUSTERS = 65525L
+private const val FAT32_MAX_CLUSTERS = 268_435_445L
+private const val GPT_CLEAR_SECTORS = 33
+private const val FAT_ZERO_CHUNK_SECTORS = 128 // 64 КБ за один SCSI WRITE(10)
 
 data class Fat32Layout(
     val totalSectors: Long,
@@ -75,14 +84,27 @@ private fun computeFatSize(totalSectors: Long, sectorsPerCluster: Int): Long {
 
 fun computeFat32Layout(totalCapacityBytes: Long): Fat32Layout {
     val totalSectors = totalCapacityBytes / BYTES_PER_SECTOR
-    val sectorsPerCluster = pickSectorsPerCluster(totalCapacityBytes)
-    val fatSize = computeFatSize(totalSectors, sectorsPerCluster)
-    return Fat32Layout(totalSectors, sectorsPerCluster, fatSize)
+    var sectorsPerCluster = pickSectorsPerCluster(totalCapacityBytes)
+    var fatSize = computeFatSize(totalSectors, sectorsPerCluster)
+    var layout = Fat32Layout(totalSectors, sectorsPerCluster, fatSize)
+    // Для небольших флешек (<512 МБ) при 4 КБ кластере может не хватить до минимума 65525 кластеров FAT32:
+    // плавно уменьшаем размер кластера (2 КБ → 1 КБ → 512 Б), не затрагивая стандартные флешки >= 512 МБ.
+    while (layout.totalDataClusters < FAT32_MIN_CLUSTERS && sectorsPerCluster > 1) {
+        sectorsPerCluster /= 2
+        fatSize = computeFatSize(totalSectors, sectorsPerCluster)
+        layout = Fat32Layout(totalSectors, sectorsPerCluster, fatSize)
+    }
+    return layout
 }
 
 private fun sector(n: Int): ByteBuffer = ByteBuffer.allocate(n * BYTES_PER_SECTOR).order(ByteOrder.LITTLE_ENDIAN)
 
-private fun buildBootSector(layout: Fat32Layout, volumeSerial: Int, volumeLabel: String): ByteArray {
+internal fun buildBootSector(
+    layout: Fat32Layout,
+    volumeSerial: Int,
+    volumeLabel: String,
+    hiddenSectors: Int = 0,
+): ByteArray {
     val buf = sector(1)
     buf.put(byteArrayOf(0xEB.toByte(), 0x58, 0x90.toByte()))  // BS_jmpBoot
     buf.put("MSWIN4.1".toByteArray(Charsets.US_ASCII))    // BS_OEMName (8)
@@ -96,7 +118,7 @@ private fun buildBootSector(layout: Fat32Layout, volumeSerial: Int, volumeLabel:
     buf.putShort(0)                                        // BPB_FATSz16 (0, см. FATSz32)
     buf.putShort(63)                                       // BPB_SecPerTrk (63 — сверено с реальным дампом)
     buf.putShort(255)                                      // BPB_NumHeads (255 — сверено с реальным дампом)
-    buf.putInt(0)                                          // BPB_HiddSec
+    buf.putInt(hiddenSectors)                              // BPB_HiddSec
     buf.putInt(layout.totalSectors.toInt())                // BPB_TotSec32
     buf.putInt(layout.fatSizeSectors.toInt())              // BPB_FATSz32
     buf.putShort(0)                                        // BPB_ExtFlags
@@ -118,7 +140,30 @@ private fun buildBootSector(layout: Fat32Layout, volumeSerial: Int, volumeLabel:
     return buf.array()
 }
 
-private fun buildFsInfoSector(freeClusterCount: Long, nextFreeCluster: Int): ByteArray {
+/**
+ * Эталонный 512-байтный MBR (LBA 0) с единственным основным разделом FAT32 LBA (0x0C).
+ * Совместим с автомагнитолами (Linux/QNX/Android), Windows, macOS и libaums.
+ */
+internal fun buildMbrSector(startLba: Long, sectorCount: Long): ByteArray {
+    require(startLba in 1L..0xFFFFFFFFL) { "Invalid MBR startLba: $startLba" }
+    require(sectorCount in 1L..0xFFFFFFFFL) { "Invalid MBR sectorCount: $sectorCount" }
+    val buf = sector(1)
+    // Запись раздела #0 начинается со смещения 446 (0x1BE).
+    buf.position(446)
+    buf.put(0x00)                                           // boot indicator (не загрузочный)
+    buf.put(byteArrayOf(0xFE.toByte(), 0xFF.toByte(), 0xFF.toByte())) // start CHS (LBA)
+    buf.put(MBR_TYPE_FAT32_LBA.toByte())                    // partition type 0x0C (FAT32 LBA)
+    buf.put(byteArrayOf(0xFE.toByte(), 0xFF.toByte(), 0xFF.toByte())) // end CHS (LBA)
+    buf.putInt(startLba.toInt())                            // relative start LBA
+    buf.putInt(sectorCount.toInt())                         // total sectors in partition
+    // Записи #1..#3 уже нулевые; сигнатура MBR 0x55AA в байтах 510..511.
+    buf.position(510)
+    buf.put(0x55)
+    buf.put(0xAA.toByte())
+    return buf.array()
+}
+
+internal fun buildFsInfoSector(freeClusterCount: Long, nextFreeCluster: Int): ByteArray {
     val buf = sector(1)
     buf.putInt(0x41615252)                  // LeadSig
     buf.put(ByteArray(480))                 // Reserved1
@@ -131,7 +176,7 @@ private fun buildFsInfoSector(freeClusterCount: Long, nextFreeCluster: Int): Byt
 }
 
 /** Первый сектор FAT: три служебных записи (0,1 — media/EOC, 2 — корневой каталог), остальное — нули (свободно). */
-private fun buildFatFirstSector(): ByteArray {
+internal fun buildFatFirstSector(): ByteArray {
     val buf = sector(1)
     // ИСПРАВЛЕНО: изначально тут стояло -0x1/-0x7L.toInt(), что даёт 0xFFFFFFFF/0xFFFFFFF9 —
     // неверно. 0x0FFFFFF8 и 0x0FFFFFFF умещаются как ПОЛОЖИТЕЛЬНЫЕ Int (старший бит=0),
@@ -168,7 +213,11 @@ sealed class FormatResult {
     // fs — та же файловая система, которую только что создали и проверили
     // чтением, чтобы вызывающий код мог сразу попробовать что-то на неё
     // записать В ТОЙ ЖЕ сессии, без переоткрытия устройства.
-    data class Success(val layout: Fat32Layout, val fs: me.jahnen.libaums.core.fs.FileSystem) : FormatResult()
+    data class Success(
+        val layout: Fat32Layout,
+        val fs: me.jahnen.libaums.core.fs.FileSystem,
+        val partition: Partition? = null,
+    ) : FormatResult()
     data class Failed(val reason: String) : FormatResult()
 }
 
@@ -269,5 +318,177 @@ fun dumpRawSectors(partition: Partition, log: (String) -> Unit) {
             val hex = row.joinToString(" ") { "%02X".format(it) }
             log("  +${(i * 16).toString().padStart(3)}: $hex")
         }
+    }
+}
+
+private fun writeBlocksWithRetry(
+    blockDevice: BlockDeviceDriver,
+    lba: Long,
+    data: ByteArray,
+    log: (String) -> Unit,
+    attempts: Int = 3,
+) {
+    val buffer = ByteBuffer.wrap(data)
+    var lastError: Exception? = null
+    repeat(attempts) { attempt ->
+        try {
+            buffer.clear()
+            blockDevice.write(lba, buffer)
+            return
+        } catch (e: Exception) {
+            lastError = e
+            log("  (запись LBA=$lba (${data.size} Б) упала, попытка ${attempt + 1}/$attempts: ${e.message})")
+            Thread.sleep(300)
+        }
+    }
+    throw lastError!!
+}
+
+/**
+ * Зануляет [sectorCount] секторов начиная с [startLba] большими чанками (64 КБ за один SCSI WRITE).
+ * Если контроллер флешки не принимает крупный чанк, плавно уменьшает размер чанка, сохраняя надёжность.
+ */
+private fun zeroBlocksChunked(
+    blockDevice: BlockDeviceDriver,
+    startLba: Long,
+    sectorCount: Long,
+    log: (String) -> Unit,
+) {
+    var chunkSectors = FAT_ZERO_CHUNK_SECTORS
+    var zeros = ByteArray(chunkSectors * BYTES_PER_SECTOR)
+    var written = 0L
+    while (written < sectorCount) {
+        val count = minOf(chunkSectors.toLong(), sectorCount - written).toInt()
+        val payload = if (count == chunkSectors) zeros else ByteArray(count * BYTES_PER_SECTOR)
+        val lba = startLba + written
+        try {
+            writeBlocksWithRetry(blockDevice, lba, payload, log, attempts = 3)
+            written += count
+        } catch (e: Exception) {
+            if (chunkSectors <= 8) throw e
+            chunkSectors = (chunkSectors / 2).coerceAtLeast(8)
+            zeros = ByteArray(chunkSectors * BYTES_PER_SECTOR)
+            log("  (уменьшаю блок очистки FAT до ${chunkSectors * BYTES_PER_SECTOR / 1024} КБ)")
+        }
+    }
+}
+
+/**
+ * Полное переразбиение и форматирование ВСЕГО USB-накопителя в чистую MBR + один раздел FAT32 (0x0C).
+ *
+ * Работает напрямую поверх сырого [BlockDeviceDriver] — НЕ требует, чтобы на флешке уже была FAT32:
+ * одинаково пережёвывает exFAT, NTFS, APFS, GPT с 200 МБ EFI-разделом, MBR с «призрачным» заголовком
+ * GPT в LBA 1, неразмеченные флешки и флешки с повреждённой таблицей FAT.
+ *
+ * Очищает primary GPT (LBA 1..33) и backup GPT в хвосте диска, чтобы ни libaums, ни macOS/Windows,
+ * ни автомагнитола больше не видели старую разметку GPT; затем очищает обе таблицы FAT большими
+ * чанками по 64 КБ (без мусора от прошлой exFAT/NTFS) и проверяет результат чтением через libaums.
+ */
+fun formatDiskMbrFat32(
+    rawBlockDevice: BlockDeviceDriver,
+    volumeLabel: String,
+    log: (String) -> Unit,
+): FormatResult {
+    val blockSize = rawBlockDevice.blockSize
+    if (blockSize != BYTES_PER_SECTOR) {
+        return FormatResult.Failed("Неподдерживаемый размер сектора накопителя: $blockSize байт (ожидается 512).")
+    }
+    val lastLba = diskLastLba(rawBlockDevice)
+    val totalDiskSectors = lastLba + 1L
+    if (totalDiskSectors <= MBR_PARTITION_START_LBA + 66_000L) {
+        return FormatResult.Failed(
+            "Слишком маленький накопитель (${totalDiskSectors * BYTES_PER_SECTOR / (1024 * 1024)} МБ) для FAT32."
+        )
+    }
+
+    // Ограничиваем раздел 2^31-1 секторами (~1 ТБ): libaums MasterBootRecord.read() читает sectorCount
+    // знаковым getInt().toLong(). Для всех флешек 1–512 ГБ это 100% полного объёма накопителя.
+    val partitionSectors = minOf(totalDiskSectors - MBR_PARTITION_START_LBA, Int.MAX_VALUE.toLong())
+    val partitionBytes = partitionSectors * BYTES_PER_SECTOR
+    val layout = computeFat32Layout(partitionBytes)
+    val diskGb = (totalDiskSectors * BYTES_PER_SECTOR) / (1024.0 * 1024.0 * 1024.0)
+    log(
+        "Форматирование всего накопителя в MBR + FAT32 (%.1f ГБ): ".format(diskGb) +
+            "startLba=$MBR_PARTITION_START_LBA totalSectors=${layout.totalSectors} " +
+            "secPerClus=${layout.sectorsPerCluster} fatSize=${layout.fatSizeSectors} " +
+            "dataClusters=${layout.totalDataClusters}"
+    )
+
+    if (layout.totalDataClusters !in FAT32_MIN_CLUSTERS..FAT32_MAX_CLUSTERS) {
+        return FormatResult.Failed(
+            "Некорректное число кластеров FAT32 (${layout.totalDataClusters}, допустимо $FAT32_MIN_CLUSTERS..$FAT32_MAX_CLUSTERS)."
+        )
+    }
+
+    val volumeSerial = System.currentTimeMillis().toInt()
+    val partitionEntry = PartitionTableEntry(MBR_TYPE_FAT32_LBA, MBR_PARTITION_START_LBA, partitionSectors)
+
+    try {
+        // 1. Затираем возможный primary GPT (LBA 1..33) и backup GPT в конце диска.
+        log("Очищаю старую разметку (GPT/MBR)...")
+        writeBlocksWithRetry(rawBlockDevice, 1L, ByteArray(GPT_CLEAR_SECTORS * BYTES_PER_SECTOR), log)
+        if (lastLba > MBR_PARTITION_START_LBA + GPT_CLEAR_SECTORS + 64L) {
+            try {
+                val backupStart = lastLba - (GPT_CLEAR_SECTORS - 1)
+                writeBlocksWithRetry(rawBlockDevice, backupStart, ByteArray(GPT_CLEAR_SECTORS * BYTES_PER_SECTOR), log)
+            } catch (e: Exception) {
+                log("  (резервная копия GPT в конце диска не затёрлась: ${e.message} — продолжаю)")
+            }
+        }
+
+        // 2. Пишем чистую таблицу MBR в LBA 0 с единственным разделом FAT32 LBA (0x0C).
+        log("Пишу новую таблицу разделов MBR (1 раздел FAT32)...")
+        val mbr = buildMbrSector(MBR_PARTITION_START_LBA, partitionSectors)
+        writeBlocksWithRetry(rawBlockDevice, 0L, mbr, log)
+
+        // 3. Пишем загрузочный сектор FAT32, FSInfo и их резервные копии.
+        val bootSector = buildBootSector(layout, volumeSerial, volumeLabel, hiddenSectors = MBR_PARTITION_START_LBA.toInt())
+        val fsInfo = buildFsInfoSector(layout.totalDataClusters - 1, nextFreeCluster = 3)
+        val fatFirstSector = buildFatFirstSector()
+        val emptyRootDirCluster = ByteArray(layout.sectorsPerCluster * BYTES_PER_SECTOR)
+
+        log("Пишу загрузочный сектор FAT32 и FSInfo...")
+        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + 0L, bootSector, log)
+        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + 6L, bootSector, log)
+        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + 1L, fsInfo, log)
+        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + 7L, fsInfo, log)
+
+        // 4. Записываем и очищаем обе копии таблицы FAT большими чанками — иначе мусор от
+        // старой exFAT/NTFS/APFS воспринимался бы как занятые кластеры.
+        val fatMb = (NUM_FATS * layout.fatSizeSectors * BYTES_PER_SECTOR) / (1024.0 * 1024.0)
+        log("Очищаю таблицы FAT (%.1f МБ)...".format(fatMb))
+        for (fatCopy in 0 until NUM_FATS) {
+            val fatStartLba = MBR_PARTITION_START_LBA + layout.firstFatSector + fatCopy * layout.fatSizeSectors
+            writeBlocksWithRetry(rawBlockDevice, fatStartLba, fatFirstSector, log)
+            if (layout.fatSizeSectors > 1L) {
+                zeroBlocksChunked(rawBlockDevice, fatStartLba + 1L, layout.fatSizeSectors - 1L, log)
+            }
+        }
+
+        // 5. Пишем пустой корневой каталог (кластер 2).
+        log("Пишу пустой корневой каталог...")
+        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + layout.firstDataSector, emptyRootDirCluster, log)
+
+        log("Запись завершена, проверяю разметку и файловую систему...")
+    } catch (e: Exception) {
+        return FormatResult.Failed("Ошибка записи при форматировании: ${e.javaClass.simpleName}: ${e.message}")
+    }
+
+    return try {
+        val table = PartitionTableFactory.createPartitionTable(rawBlockDevice)
+        val firstEntry = table.partitionTableEntries.firstOrNull()
+            ?: return FormatResult.Failed("Отформатировано, но таблица разделов MBR не прочиталась обратно.")
+        if (firstEntry.logicalBlockAddress != MBR_PARTITION_START_LBA) {
+            return FormatResult.Failed(
+                "Отформатировано, но прочитался неожиданный раздел (LBA=${firstEntry.logicalBlockAddress}, ожидалось $MBR_PARTITION_START_LBA)."
+            )
+        }
+        val partition = Partition(rawBlockDevice, partitionEntry)
+        val fs = me.jahnen.libaums.core.fs.fat32.Fat32FileSystem.read(partition)
+            ?: return FormatResult.Failed("Отформатировано, но Fat32FileSystem.read() вернул null — результат нечитаем.")
+        log("Самопроверка OK: MBR+FAT32, volumeLabel='${fs.volumeLabel}' capacity=${fs.capacity}")
+        FormatResult.Success(layout, fs, partition)
+    } catch (e: Exception) {
+        FormatResult.Failed("Отформатировано, но самопроверка чтением упала: ${e.javaClass.simpleName}: ${e.message}")
     }
 }
