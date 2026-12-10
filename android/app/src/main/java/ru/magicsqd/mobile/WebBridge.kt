@@ -1146,21 +1146,33 @@ class WebBridge(private val context: Context, private val webView: WebView) {
         val result = JSONObject(resultJson)
         val logLines = result.optJSONArray("log") ?: JSONArray()
         for (i in 0 until logLines.length()) pushAdbLog(logLines.getString(i))
-        return KitSync(serverAnswered = result.optBoolean("manifest", true),
-            missing = if (result.isNull("missing")) null else result.optInt("missing"))
+        val missingNames = result.optJSONArray("missing_names")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        } ?: emptyList()
+        return KitSync(
+            serverAnswered = result.optBoolean("manifest", true),
+            missing = if (result.isNull("missing")) null else result.optInt("missing"),
+            missingNames = missingNames,
+        )
     }
 
     /** Итог скачивания комплекта для флешки: ответил ли сервер (что в комплекте должно быть) и сколько файлов не пришло. */
-    private data class KitSync(val serverAnswered: Boolean, val missing: Int?)
+    private data class KitSync(val serverAnswered: Boolean, val missing: Int?, val missingNames: List<String> = emptyList())
 
     /** Почему флешку с комплектом писать нельзя, или null. Без интернета запись «по-старому» шла без комплекта и
      * кончалась «Этап выполнен успешно» с 0 файлов (Android 1.1.20, Coolray L/G/G2, логи №12893, №12896). Сервер не
-     * ответил, но комплект уже лежит на телефоне с прошлого раза — пишем его, как и раньше. */
+     * ответил, но комплект уже лежит на телефоне ЦЕЛИКОМ (без метки .msqd_incomplete) — пишем его, как и раньше. */
     private fun kitNotReady(folderName: String, folder: File?, kit: KitSync?): String? {
         if (folder == null || kit == null) return null
         val internet = "Подключите телефон к интернету (не к Wi-Fi магнитолы) и запустите этап ещё раз."
         val missing = kit.missing ?: 0
-        if (missing > 0) return "Комплект «$folderName» скачался не весь — не хватает файлов: $missing. $internet"
+        if (missing > 0) {
+            val sample = kit.missingNames.take(2).joinToString(", ").let { if (it.isNotBlank()) " ($it)" else "" }
+            return "Комплект «$folderName» скачался не весь — не хватает файлов: $missing$sample. $internet"
+        }
+        if (File(folder, ".msqd_incomplete").exists()) {
+            return "Комплект «$folderName» был скачан не полностью, а связи с сервером нет. $internet"
+        }
         val hasFiles = folder.isDirectory && folder.walkTopDown().any { it.isFile }
         if (!hasFiles) return "Комплект «$folderName» не скачан — нет связи с сервером. $internet"
         return null

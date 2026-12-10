@@ -1754,6 +1754,11 @@ class InstallContext:
             # установка по-прежнему проверяется diff'ом выше, без изменений.
             self.log(f"{path.name} уже был установлен, monji подтвердил успех повторной установки.")
             return
+        elif len(new_packages) > 1 and any(line.strip() == "Success" for line in text.splitlines()):
+            # Параллельно в фоне доустановился другой пакет (например из GStore: ru.fmplay + free.zona, лог №23488) —
+            # monji явно подтвердил «Success», значит наш пакет встал; разрешения выдаст вызывающий код по APK.
+            self.log(f"{path.name} установлен (monji подтвердил успех; новые пакеты: {', '.join(sorted(new_packages))}).")
+            return
         else:
             _raise_if_version_downgrade(text)
             raise AdbError(text or "dex-хелпер не подтвердил успех (пакет не появился в списке)")

@@ -161,7 +161,9 @@ def format_drive(letter: str, filesystem: str, label: str, base_dir: Path, log=l
         raise RuntimeError("macOS не умеет форматировать флешку в NTFS. Отформатируйте её в NTFS на "
                            "Windows, либо запишите без форматирования на уже NTFS-флешку.")
     whole_disk = assert_safe_to_format(letter, base_dir)
-    safe_label = "".join(ch for ch in (label or "CARINSTALL") if ch.isalnum())[:11] or "CARINSTALL"
+    # FAT32 на macOS (diskutil eraseDisk FAT32 <label>) строго требует ASCII UPPERCASE [A-Z0-9] до 11 символов,
+    # иначе падает с «<label> does not appear to be a valid volume name for its file system» (лог №23495, Tiggo7L).
+    safe_label = "".join(ch for ch in (label or "CARINSTALL") if ch.isascii() and ch.isalnum()).upper()[:11] or "CARINSTALL"
     fs_name = _FS_NAMES.get(filesystem, filesystem)
 
     log(f"Форматирование {letter} в {filesystem}...")

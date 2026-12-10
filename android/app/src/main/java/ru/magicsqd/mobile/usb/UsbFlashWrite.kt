@@ -156,7 +156,7 @@ fun scanUsbStageItems(files: List<String>, sharedFolderDir: File?, selectedApkPa
         else if (f.isDirectory) folderFiles(f).forEach { items.add(UsbFileItem(it.name, it.path, it.length())) }
     }
     if (sharedFolderDir != null && sharedFolderDir.exists()) {
-        sharedFolderDir.walkTopDown().filter { it.isFile }.forEach { f ->
+        folderFiles(sharedFolderDir).forEach { f ->
             items.add(UsbFileItem(f.name, f.path, f.length()))
         }
     }
@@ -308,6 +308,43 @@ fun removeFlashFiles(fs: FileSystem, names: List<String>, log: (String) -> Unit)
     }
 }
 
+/**
+ * Сверка после записи: каждый ожидаемый файл реально есть на флешке (с поиском без учёта регистра, как в FAT32)
+ * и совпадает по размеру в байтах. Поймает тихую потерю файла, обрыв записи без исключения или битую флешку.
+ */
+internal fun verifyWrittenFilesOnUsb(
+    fs: FileSystem,
+    expected: List<Pair<String, Long>>,
+    log: (String) -> Unit,
+): List<String> {
+    if (expected.isEmpty()) return emptyList()
+    val problems = mutableListOf<String>()
+    for ((destRel, expectedSize) in expected) {
+        val segments = destRel.replace('\\', '/').split("/").filter { it.isNotEmpty() }
+        if (segments.isEmpty()) continue
+        var cur: UsbFile? = fs.rootDirectory
+        for (seg in segments) {
+            cur = if (cur != null && cur.isDirectory) cur.child(seg) else null
+            if (cur == null) break
+        }
+        if (cur == null || cur.isDirectory) {
+            problems += "$destRel (отсутствует на флешке)"
+            continue
+        }
+        val actualSize = cur.length
+        if (expectedSize >= 0L && actualSize != expectedSize) {
+            problems += "$destRel (размер на флешке $actualSize Б, ожидалось $expectedSize Б)"
+        }
+    }
+    if (problems.isEmpty()) {
+        log("Проверка флешки OK: все ${expected.size} файл(ов) записаны полностью и совпадают по размеру.")
+    } else {
+        log("Проверка флешки НЕ ПРОЙДЕНА (${problems.size} из ${expected.size}): " +
+            problems.take(5).joinToString("; "))
+    }
+    return problems
+}
+
 /** Запись по плану (usbRunStage): каждый файл — по своему пути на флешке; чего нет на телефоне — «Файл не скачан»
  * до записи. Ошибки — как у writeUsbStage. */
 fun writeUsbPlan(
@@ -322,12 +359,32 @@ fun writeUsbPlan(
         return StageRunResult.Failed(e.message ?: "Флешка не подключена")
     }
     plan.files.firstOrNull { !File(it.local).isFile }?.let { return StageRunResult.Failed("Файл не скачан: ${it.local}") }
+    plan.files.firstOrNull { it.size > 0L && File(it.local).length() != it.size }?.let {
+        val actual = File(it.local).length()
+        return StageRunResult.Failed(
+            "Файл скачан не полностью: ${File(it.local).name} ($actual из ${it.size} Б). " +
+                "Проверьте интернет и нажмите «Записать» ещё раз."
+        )
+    }
     val filesTotal = plan.files.size
     return try {
         UsbFlashSession.retryOverStandard("подготовке флешки", log) { removeFlashFiles(it, plan.removeOnFlash, log) }
+        val expected = mutableListOf<Pair<String, Long>>()
         plan.files.forEachIndexed { done, file ->
             // Флешка — из сессии на каждый файл: после отката с libusb подключение уже другое.
             writeFileToUsb(UsbFlashSession.requireFs(), File(file.local), file.dest, log, done, filesTotal, onProgress)
+            expected += file.dest to File(file.local).length()
+        }
+        val problems = UsbFlashSession.retryOverStandard("проверке записанных файлов", log) {
+            verifyWrittenFilesOnUsb(it, expected, log)
+        }
+        if (problems.isNotEmpty()) {
+            val head = problems.take(3).joinToString(", ")
+            val extra = if (problems.size > 3) " и ещё ${problems.size - 3}" else ""
+            return StageRunResult.Failed(
+                "Запись комплекта на флешку не прошла проверку ($head$extra). " +
+                    "Отформатируйте флешку или возьмите другую и повторите запись."
+            )
         }
         UsbFlashSession.noteStageWritten()
         StageRunResult.Success
@@ -371,11 +428,18 @@ fun writeUsbStage(
     // Папка комплекта скачана не вся — метка FOLDER_INCOMPLETE_MARK (apk_library.ensure_apks_downloaded).
     (files + selectedApkPaths).firstOrNull { !File(it).exists() || File(it, FOLDER_INCOMPLETE_MARK).exists() }
         ?.let { return StageRunResult.Failed("Файл не скачан: $it") }
+    if (sharedFolderDir != null && File(sharedFolderDir, FOLDER_INCOMPLETE_MARK).exists()) {
+        return StageRunResult.Failed(
+            "Комплект «${sharedFolderDir.name}» скачан не полностью — запись отменена. " +
+                "Проверьте интернет и нажмите «Записать» ещё раз."
+        )
+    }
     return try {
         // Пишем svlog.flag — со флешки уходит svengmode.flag прошлого шага (и наоборот), см. TRIGGER_FLAGS.
         UsbFlashSession.retryOverStandard("подготовке флешки", log) {
             removeOtherTriggerFlags(it, files.map { name -> File(name).name }, log)
         }
+        val expected = mutableListOf<Pair<String, Long>>()
         // Флешка — из сессии на каждый файл: после отката с libusb (UsbFlashSession.fallBack) подключение уже другое.
         for (path in files) {
             val f = File(path)
@@ -386,17 +450,20 @@ fun writeUsbStage(
                 for (inner in folderFiles(f)) {
                     val rel = inner.relativeTo(f).path.replace('\\', '/')
                     writeFileToUsb(UsbFlashSession.requireFs(), inner, "${f.name}/$rel", log, filesDone, filesTotal, onProgress)
+                    expected += "${f.name}/$rel" to inner.length()
                     filesDone++
                 }
                 continue
             }
             writeFileToUsb(UsbFlashSession.requireFs(), f, f.name, log, filesDone, filesTotal, onProgress)
+            expected += f.name to f.length()
             filesDone++
         }
         if (sharedFolderDir != null && sharedFolderDir.exists()) {
-            sharedFolderDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            folderFiles(sharedFolderDir).forEach { f ->
                 val rel = f.relativeTo(sharedFolderDir).path.replace('\\', '/')
                 writeFileToUsb(UsbFlashSession.requireFs(), f, rel, log, filesDone, filesTotal, onProgress)
+                expected += rel to f.length()
                 filesDone++
             }
         }
@@ -405,7 +472,19 @@ fun writeUsbStage(
             if (!f.exists()) return StageRunResult.Failed("Файл не скачан: $path")
             val dest = if (apksDestSubdir.isNotBlank()) "$apksDestSubdir/${f.name}" else f.name
             writeFileToUsb(UsbFlashSession.requireFs(), f, dest, log, filesDone, filesTotal, onProgress)
+            expected += dest to f.length()
             filesDone++
+        }
+        val problems = UsbFlashSession.retryOverStandard("проверке записанных файлов", log) {
+            verifyWrittenFilesOnUsb(it, expected, log)
+        }
+        if (problems.isNotEmpty()) {
+            val head = problems.take(3).joinToString(", ")
+            val extra = if (problems.size > 3) " и ещё ${problems.size - 3}" else ""
+            return StageRunResult.Failed(
+                "Запись комплекта на флешку не прошла проверку ($head$extra). " +
+                    "Отформатируйте флешку или возьмите другую и повторите запись."
+            )
         }
         UsbFlashSession.noteStageWritten()
         StageRunResult.Success

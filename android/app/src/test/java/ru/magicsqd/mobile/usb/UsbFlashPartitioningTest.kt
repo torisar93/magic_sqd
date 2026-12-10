@@ -336,4 +336,74 @@ class UsbFlashPartitioningTest {
         val after = inspectDisk(disk) {}
         assertTrue(after is DiskInspection.Mounted)
     }
+
+    @Test
+    fun verifyWrittenFilesOnUsb_detectsMissingWrongSizeAndPassesWhenComplete() {
+        val totalSectors = 8L * 1024 * 1024 * 2 // 8 ГБ
+        val disk = SparseBlockDevice(totalSectors)
+        val formatted = formatDiskMbrFat32(disk, "MAGICSQD") {}
+        assertTrue("Format failed: $formatted", formatted is FormatResult.Success)
+        val fs = (formatted as FormatResult.Success).fs
+
+        // Имитируем структуру CarKit с вложенными папками: carkit.sh + carkit/for_install/carkit.apk + plugin/carkit_bridge.apk
+        val shFile = fs.rootDirectory.createFile("carkit.sh")
+        shFile.write(0L, ByteBuffer.wrap(ByteArray(128) { 0x41 }))
+        shFile.close()
+
+        val carkitDir = fs.rootDirectory.createDirectory("carkit")
+        val forInstallDir = carkitDir.createDirectory("for_install")
+        val apkFile = forInstallDir.createFile("carkit.apk")
+        apkFile.write(0L, ByteBuffer.wrap(ByteArray(4096) { 0x5A }))
+        apkFile.close()
+
+        val pluginDir = fs.rootDirectory.createDirectory("plugin")
+        val bridgeFile = pluginDir.createFile("carkit_bridge.apk")
+        bridgeFile.write(0L, ByteBuffer.wrap(ByteArray(2048) { 0x33 }))
+        bridgeFile.close()
+
+        val logs = mutableListOf<String>()
+        // 1. Все файлы на месте и размеры совпадают (проверяем также регистронезависимость FAT32).
+        val ok = verifyWrittenFilesOnUsb(
+            fs,
+            listOf(
+                "carkit.sh" to 128L,
+                "CARKIT/FOR_INSTALL/CARKIT.APK" to 4096L,
+                "plugin/carkit_bridge.apk" to 2048L,
+            ),
+            logs::add,
+        )
+        assertTrue("Expected no problems, got: $ok", ok.isEmpty())
+
+        // 2. Один файл отсутствует, у другого не совпадает размер — оба обязаны пойматься!
+        val problems = verifyWrittenFilesOnUsb(
+            fs,
+            listOf(
+                "carkit.sh" to 128L,
+                "carkit/for_install/carkit.apk" to 8192L, // реальный размер 4096
+                "task_02_repair.sh" to 512L,             // файла нет на флешке
+            ),
+            logs::add,
+        )
+        assertEquals(2, problems.size)
+        assertTrue(problems.any { "carkit/for_install/carkit.apk" in it && "4096" in it && "8192" in it })
+        assertTrue(problems.any { "task_02_repair.sh" in it && "отсутствует" in it })
+    }
+
+    @Test
+    fun formatDiskMbrFat32_neverExceeds16KbPerWrite() {
+        val totalSectors = 32L * 1024 * 1024 * 2 // 32 ГБ (кластеры по 32 КБ, GPT 33 сектора)
+        val inner = SparseBlockDevice(totalSectors)
+        var maxWriteBytes = 0
+        val checkedDisk = object : BlockDeviceDriver by inner {
+            override fun write(deviceOffset: Long, buffer: ByteBuffer) {
+                val n = buffer.remaining()
+                if (n > maxWriteBytes) maxWriteBytes = n
+                assertTrue("SCSI write exceeded 16 KB ($n bytes) at LBA=$deviceOffset", n <= 16 * 1024)
+                inner.write(deviceOffset, buffer)
+            }
+        }
+        val res = formatDiskMbrFat32(checkedDisk, "MAGICSQD") {}
+        assertTrue("Format failed: $res", res is FormatResult.Success)
+        assertTrue("Expected writes up to 16 KB, got max=$maxWriteBytes", maxWriteBytes in 512..(16 * 1024))
+    }
 }

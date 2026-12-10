@@ -687,6 +687,14 @@ fun installApkViaDexShell(
             log("$apkName уже был установлен, monji подтвердил успех повторной установки.")
             return AdbInstallResult.Success("dex_shell_install: повторная установка")
         }
+        // Одновременно с нашим APK в фоне доустановился второй пакет (например из GStore: ru.fmplay + free.zona,
+        // лог №23488) — monji явно подтвердил успех строкой «Success», значит наш пакет встал; разрешения выдаст
+        // вызывающий код (InstallEngine.afterInstall) по имени пакета из самого APK.
+        if (newPackages.size > 1 && helperReportedSuccess(text)) {
+            val joined = newPackages.sorted().joinToString(", ")
+            log("$apkName установлен (monji подтвердил успех; параллельно появились пакеты: $joined).")
+            return AdbInstallResult.Success("dex_shell_install: $joined")
+        }
         val candidates = if (newPackages.isEmpty()) "нет" else newPackages.joinToString(", ")
         return AdbInstallResult.Failed(
             "dex-хелпер не подтвердил успех (новых пакетов: $candidates): ${text.trim()}"

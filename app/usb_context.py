@@ -1,11 +1,14 @@
 """Объект ctx, передаваемый в run(ctx) "usb"-этапа stages.py модели (режим
 "USB-флешка", см. stage_wizard.py/usb_dialog.py)."""
 from __future__ import annotations
+import os
 import shutil
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .install_context import InstallCancelled
+
+SERVICE_FILES = frozenset({".msqd_incomplete"})
 
 # Тот же размер, что и в Android-версии (см. UsbFlashWrite.kt:
 # WRITE_CHUNK_SIZE) — потоковое копирование чанками вместо shutil.copy2
@@ -103,6 +106,7 @@ class UsbContext:
         self._on_progress = on_progress
         self._files_total = files_total
         self._files_done = 0
+        self.written_files: list[tuple[str, int]] = []
 
     # --- служебное -------------------------------------------------
     def log(self, message):
@@ -159,7 +163,17 @@ class UsbContext:
                 fdst.write(chunk)
                 done += len(chunk)
                 self._on_progress(path_str, done, total, self._files_done, self._files_total, "running")
+            fdst.flush()
+            try:
+                os.fsync(fdst.fileno())
+            except OSError:
+                pass
         shutil.copystat(src, dst)
+        try:
+            rel_dest = dst.relative_to(self.drive_root).as_posix()
+        except ValueError:
+            rel_dest = dst.name
+        self.written_files.append((rel_dest, total))
         self._files_done += 1
         self._on_progress(path_str, total, total, self._files_done, self._files_total, "done")
 
@@ -177,6 +191,8 @@ class UsbContext:
         dest_root = self.drive_root / dest_relative_dir
         for path in local_dir.rglob("*"):
             self.check_cancelled()
+            if path.name in SERVICE_FILES:
+                continue
             rel = path.relative_to(local_dir)
             target = dest_root / rel
             if path.is_dir():
@@ -210,6 +226,13 @@ class UsbContext:
             for member in zf.infolist():
                 self.check_cancelled()
                 zf.extract(member, dest_root)
+                if not member.is_dir():
+                    extracted = dest_root / member.filename
+                    try:
+                        rel_dest = extracted.relative_to(self.drive_root).as_posix()
+                    except ValueError:
+                        rel_dest = PurePosixPath(member.filename).as_posix()
+                    self.written_files.append((rel_dest, member.file_size))
                 self._files_done += 1
                 self._on_progress(path_str, member.file_size, member.file_size,
                                    self._files_done, self._files_total, "done")
@@ -223,7 +246,35 @@ class UsbContext:
         self.log(f"Записан файл: {dest_relative_path}")
         self._files_done += 1
         size = target.stat().st_size
+        self.written_files.append((PurePosixPath(str(dest_relative_path).replace("\\", "/")).as_posix(), size))
         self._on_progress(str(target), size, size, self._files_done, self._files_total, "done")
+
+
+def verify_flash_files(drive_root: Path, expected: list[tuple[str, int]], log=lambda message: None) -> list[str]:
+    """Проверяет после записи, что каждый ожидаемый файл реально лежит на флешке и его размер совпадает с исходным.
+    Возвращает список несоответствий (пустой список — всё на месте и цело)."""
+    drive_root = Path(drive_root)
+    seen: dict[str, int] = {}
+    for dest_rel, size in expected:
+        norm = PurePosixPath(str(dest_rel).replace("\\", "/")).as_posix().lstrip("/")
+        if norm and PurePosixPath(norm).name not in SERVICE_FILES:
+            seen[norm] = int(size)
+    problems: list[str] = []
+    for dest_rel, expected_size in seen.items():
+        target = drive_root / dest_rel
+        if not target.is_file():
+            problems.append(f"{dest_rel} (нет на флешке)")
+            continue
+        try:
+            actual_size = target.stat().st_size
+        except OSError as exc:
+            problems.append(f"{dest_rel} (не читается: {exc})")
+            continue
+        if actual_size != expected_size:
+            problems.append(f"{dest_rel} (размер {actual_size} вместо {expected_size} Б)")
+    if not problems and seen:
+        log(f"Проверка флешки OK: все {len(seen)} файлов на месте, размеры совпадают.")
+    return problems
 
 
 def write_flash_files(ctx: UsbContext, block: dict) -> None:

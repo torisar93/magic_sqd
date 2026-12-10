@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -311,6 +312,34 @@ def sync_tree(base_url: str, remote_subpath: str, local_dir: Path, manifest, log
     return downloaded
 
 
+FOLDER_INCOMPLETE_MARK = ".msqd_incomplete"
+
+
+def _update_incomplete_marker(folder: Path, incomplete: bool) -> None:
+    marker = folder / FOLDER_INCOMPLETE_MARK
+    try:
+        if incomplete:
+            folder.mkdir(parents=True, exist_ok=True)
+            marker.write_text("incomplete\n", encoding="utf-8")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def shared_folder_missing_files(manifest, cars_dir: Path, folder_name: str) -> list[str]:
+    """Относительные пути файлов cars/_shared/<folder_name>/ по манифесту, которых нет локально
+    или чьи размер/версия не совпадают с сервером."""
+    remote = f"cars/_shared/{folder_name}"
+    local_dir = cars_dir / "_shared" / folder_name
+    missing = []
+    for item in filter_manifest(manifest, remote):
+        rel = item["path"][len(remote):].lstrip("/")
+        if rel and _is_stale(local_dir / rel, item):
+            missing.append(rel)
+    return sorted(missing)
+
+
 def sync_shared_folder(base_url: str, cars_dir: Path, folder_name: str, log=lambda m: None,
                         on_progress=lambda done, total: None, on_bytes=None, manifest=None) -> int:
     """Скачивает cars/_shared/<folder_name>/ целиком — общие наборы файлов
@@ -322,24 +351,27 @@ def sync_shared_folder(base_url: str, cars_dir: Path, folder_name: str, log=lamb
     if manifest is None:
         log("Не удалось получить manifest.json с сервера — работаем с тем, что уже скачано локально.")
         return 0
+    local_dir = cars_dir / "_shared" / folder_name
     # Без skip_dirs/no_recurse_dirs — тут нет вложенных files/usb_files-по-
     # модельному смыслу, качаем ВСЁ дерево общей папки как есть.
-    return sync_tree(base_url, f"cars/_shared/{folder_name}", cars_dir / "_shared" / folder_name, manifest,
-                      log=log, on_progress=on_progress, on_bytes=on_bytes)
+    downloaded = sync_tree(base_url, f"cars/_shared/{folder_name}", local_dir, manifest,
+                           log=log, on_progress=on_progress, on_bytes=on_bytes)
+    missing = shared_folder_missing_files(manifest, cars_dir, folder_name)
+    if missing:
+        log(f"Комплект «{folder_name}»: не скачались {len(missing)} файл(ов) ({missing[0]}) — повторяю скачивание...")
+        time.sleep(1.0)
+        downloaded += sync_tree(base_url, f"cars/_shared/{folder_name}", local_dir, manifest,
+                                log=log, on_progress=on_progress, on_bytes=on_bytes)
+        missing = shared_folder_missing_files(manifest, cars_dir, folder_name)
+    _update_incomplete_marker(local_dir, bool(missing))
+    return downloaded
 
 
 def shared_folder_missing(manifest, cars_dir: Path, folder_name: str) -> int:
     """Сколько файлов cars/_shared/<folder_name>/ по манифесту так и нет на телефоне (или они не той версии) — после
     sync_shared_folder: без интернета комплект скачивается не весь, а запись на флешку раньше всё равно шла и
     заканчивалась «успешно» (Android 1.1.20, Coolray L/G/G2, логи №12893, №12896: 0 файлов комплекта)."""
-    remote = f"cars/_shared/{folder_name}"
-    local_dir = cars_dir / "_shared" / folder_name
-    missing = 0
-    for item in filter_manifest(manifest, remote):
-        rel = item["path"][len(remote):].lstrip("/")
-        if rel and _is_stale(local_dir / rel, item):
-            missing += 1
-    return missing
+    return len(shared_folder_missing_files(manifest, cars_dir, folder_name))
 
 
 def sync_scripts(base_url: str, cars_dir: Path, log=lambda m: None,

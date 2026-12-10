@@ -45,7 +45,9 @@ private const val MBR_TYPE_FAT32_LBA = 0x0C
 private const val FAT32_MIN_CLUSTERS = 65525L
 private const val FAT32_MAX_CLUSTERS = 268_435_445L
 private const val GPT_CLEAR_SECTORS = 33
-private const val FAT_ZERO_CHUNK_SECTORS = 128 // 64 КБ за один SCSI WRITE(10)
+// 16 КБ за один SCSI WRITE(10): на стандартном Android USB-стеке (DEVICE_CONNECTION_SYNC) чанк 64 КБ
+// вызывал IllegalArgumentException: newLimit > capacity: (131072 > 65536) внутри ScsiBlockDevice (логи v1.1.29).
+private const val FAT_ZERO_CHUNK_SECTORS = 32
 
 data class Fat32Layout(
     val totalSectors: Long,
@@ -328,12 +330,11 @@ private fun writeBlocksWithRetry(
     log: (String) -> Unit,
     attempts: Int = 3,
 ) {
-    val buffer = ByteBuffer.wrap(data)
     var lastError: Exception? = null
     repeat(attempts) { attempt ->
         try {
-            buffer.clear()
-            blockDevice.write(lba, buffer)
+            // Свежий ByteBuffer на каждую попытку: libaums может изменить limit/position при сбое.
+            blockDevice.write(lba, ByteBuffer.wrap(data))
             return
         } catch (e: Exception) {
             lastError = e
@@ -345,8 +346,8 @@ private fun writeBlocksWithRetry(
 }
 
 /**
- * Зануляет [sectorCount] секторов начиная с [startLba] большими чанками (64 КБ за один SCSI WRITE).
- * Если контроллер флешки не принимает крупный чанк, плавно уменьшает размер чанка, сохраняя надёжность.
+ * Зануляет [sectorCount] секторов начиная с [startLba] безопасными чанками (до 16 КБ за один SCSI WRITE).
+ * Если контроллер флешки не принимает даже 16 КБ, плавно уменьшает чанк вплоть до 1 сектора (512 Б).
  */
 private fun zeroBlocksChunked(
     blockDevice: BlockDeviceDriver,
@@ -365,10 +366,10 @@ private fun zeroBlocksChunked(
             writeBlocksWithRetry(blockDevice, lba, payload, log, attempts = 3)
             written += count
         } catch (e: Exception) {
-            if (chunkSectors <= 8) throw e
-            chunkSectors = (chunkSectors / 2).coerceAtLeast(8)
+            if (chunkSectors <= 1) throw e
+            chunkSectors = (chunkSectors / 2).coerceAtLeast(1)
             zeros = ByteArray(chunkSectors * BYTES_PER_SECTOR)
-            log("  (уменьшаю блок очистки FAT до ${chunkSectors * BYTES_PER_SECTOR / 1024} КБ)")
+            log("  (уменьшаю блок очистки до ${chunkSectors * BYTES_PER_SECTOR} Б)")
         }
     }
 }
@@ -424,13 +425,13 @@ fun formatDiskMbrFat32(
     val partitionEntry = PartitionTableEntry(MBR_TYPE_FAT32_LBA, MBR_PARTITION_START_LBA, partitionSectors)
 
     try {
-        // 1. Затираем возможный primary GPT (LBA 1..33) и backup GPT в конце диска.
+        // 1. Затираем возможный primary GPT (LBA 1..33) и backup GPT в конце диска чанками <= 16 КБ.
         log("Очищаю старую разметку (GPT/MBR)...")
-        writeBlocksWithRetry(rawBlockDevice, 1L, ByteArray(GPT_CLEAR_SECTORS * BYTES_PER_SECTOR), log)
+        zeroBlocksChunked(rawBlockDevice, 1L, GPT_CLEAR_SECTORS.toLong(), log)
         if (lastLba > MBR_PARTITION_START_LBA + GPT_CLEAR_SECTORS + 64L) {
             try {
                 val backupStart = lastLba - (GPT_CLEAR_SECTORS - 1)
-                writeBlocksWithRetry(rawBlockDevice, backupStart, ByteArray(GPT_CLEAR_SECTORS * BYTES_PER_SECTOR), log)
+                zeroBlocksChunked(rawBlockDevice, backupStart, GPT_CLEAR_SECTORS.toLong(), log)
             } catch (e: Exception) {
                 log("  (резервная копия GPT в конце диска не затёрлась: ${e.message} — продолжаю)")
             }
@@ -445,7 +446,6 @@ fun formatDiskMbrFat32(
         val bootSector = buildBootSector(layout, volumeSerial, volumeLabel, hiddenSectors = MBR_PARTITION_START_LBA.toInt())
         val fsInfo = buildFsInfoSector(layout.totalDataClusters - 1, nextFreeCluster = 3)
         val fatFirstSector = buildFatFirstSector()
-        val emptyRootDirCluster = ByteArray(layout.sectorsPerCluster * BYTES_PER_SECTOR)
 
         log("Пишу загрузочный сектор FAT32 и FSInfo...")
         writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + 0L, bootSector, log)
@@ -465,9 +465,9 @@ fun formatDiskMbrFat32(
             }
         }
 
-        // 5. Пишем пустой корневой каталог (кластер 2).
+        // 5. Пишем пустой корневой каталог (кластер 2) чанками <= 16 КБ (для >16 ГБ кластер = 32 КБ).
         log("Пишу пустой корневой каталог...")
-        writeBlocksWithRetry(rawBlockDevice, MBR_PARTITION_START_LBA + layout.firstDataSector, emptyRootDirCluster, log)
+        zeroBlocksChunked(rawBlockDevice, MBR_PARTITION_START_LBA + layout.firstDataSector, layout.sectorsPerCluster.toLong(), log)
 
         log("Запись завершена, проверяю разметку и файловую систему...")
     } catch (e: Exception) {

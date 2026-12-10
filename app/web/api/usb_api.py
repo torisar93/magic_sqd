@@ -14,11 +14,13 @@ from pathlib import Path
 
 from ... import closed_stages, flash_writer
 from ..events import event_bridge
-from ...content_sync import (ensure_apks_downloaded, fetch_manifest, get_base_url, sync_model_files,
-                             sync_shared_folder)
+from ...content_sync import (FOLDER_INCOMPLETE_MARK, ensure_apks_downloaded, fetch_manifest, get_base_url,
+                             shared_folder_missing_files, sync_model_files, sync_shared_folder,
+                             usb_step_missing_files)
 from ...install_context import InstallCancelled
 from ...stage_runner import load_stages
-from ...usb_context import UsbContext, remove_flash_files, remove_other_trigger_flags, write_flash_files
+from ...usb_context import (SERVICE_FILES, UsbContext, remove_flash_files, remove_other_trigger_flags,
+                            verify_flash_files, write_flash_files)
 from ...usb_utils import list_drives as _list_drives, format_drive, UsbSafetyError
 
 
@@ -159,9 +161,9 @@ def _drive_to_dict(d) -> dict:
 
 def _file_items(path: Path) -> list[dict]:
     if path.is_dir():
-        paths = sorted(p for p in path.rglob("*") if p.is_file())
+        paths = sorted(p for p in path.rglob("*") if p.is_file() and p.name not in SERVICE_FILES)
     else:
-        paths = [path] if path.is_file() else []
+        paths = [path] if path.is_file() and path.name not in SERVICE_FILES else []
     return [{"name": p.name, "path": str(p), "size": p.stat().st_size} for p in paths]
 
 
@@ -222,7 +224,7 @@ def _scan_usb_items(base_dir: Path, model, stage: dict, stage_index: int, varian
         usb_step_dir = usb_step_dir / str(variant)
     if usb_step_dir.is_dir():
         for path in sorted(usb_step_dir.rglob("*")):
-            if path.is_file():
+            if path.is_file() and path.name not in SERVICE_FILES:
                 items.append({"name": path.name, "path": str(path), "size": path.stat().st_size})
     if stage.get("usb_copy_selected_apks"):
         for raw in selected_apk_paths:
@@ -234,9 +236,45 @@ def _scan_usb_items(base_dir: Path, model, stage: dict, stage_index: int, varian
         shared_dir = base_dir / "cars" / "_shared" / shared_folder
         if shared_dir.is_dir():
             for path in sorted(shared_dir.rglob("*")):
-                if path.is_file():
+                if path.is_file() and path.name not in SERVICE_FILES:
                     items.append({"name": path.name, "path": str(path), "size": path.stat().st_size})
     return items
+
+
+def _check_shared_kit_ready(base_dir: Path, shared_folder: str | None, manifest: dict[str, dict] | None) -> str | None:
+    """Проверяет полноту комплекта cars/_shared/<shared_folder>/ ДО форматирования и записи флешки.
+    Не даёт записать «огрызок» (например CarKit без carkit.apk), который потом не сработает на магнитоле."""
+    if not shared_folder:
+        return None
+    cars_dir = base_dir / "cars"
+    folder = cars_dir / "_shared" / shared_folder
+    if manifest is not None:
+        missing = shared_folder_missing_files(manifest, cars_dir, shared_folder)
+        if missing:
+            sample = ", ".join(missing[:2])
+            return (f"Комплект «{shared_folder}» скачался не весь — не хватает файлов: {len(missing)} "
+                    f"({sample}). Проверьте интернет и повторите запись. Флешку программа не трогала.")
+    if (folder / FOLDER_INCOMPLETE_MARK).exists():
+        return (f"Комплект «{shared_folder}» был скачан не полностью, а связи с сервером нет — "
+                "проверьте интернет и повторите запись. Флешку программа не трогала.")
+    has_files = folder.is_dir() and any(p.is_file() and p.name not in SERVICE_FILES for p in folder.rglob("*"))
+    if not has_files:
+        return (f"Комплект «{shared_folder}» не скачан — проверьте интернет и повторите запись. "
+                "Флешку программа не трогала.")
+    return None
+
+
+def _expected_shared_files(base_dir: Path, shared_folder: str | None) -> list[tuple[str, int]]:
+    if not shared_folder:
+        return []
+    folder = base_dir / "cars" / "_shared" / shared_folder
+    if not folder.is_dir():
+        return []
+    result: list[tuple[str, int]] = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and path.name not in SERVICE_FILES:
+            result.append((path.relative_to(folder).as_posix(), path.stat().st_size))
+    return result
 
 
 class UsbApi:
@@ -352,8 +390,11 @@ class UsbApi:
         try:
             prepare_started = time.monotonic()
             meter = _DownloadMeter(stage_index, self._progress)
+            url = get_base_url(self.base_dir)
+            manifest = fetch_manifest(url) if url else None
             sync_model_files(self.base_dir, model, log=prepare_log,
                              check_cancelled=self._check_cancelled,
+                             manifest=manifest,
                              on_progress=meter.step())
             ensure_apks_downloaded(self.base_dir, self.base_dir / "apk", selected_apk_paths,
                                     log=prepare_log, check_cancelled=self._check_cancelled,
@@ -362,6 +403,7 @@ class UsbApi:
             if shared_folder:
                 sync_shared_folder(self.base_dir, shared_folder,
                                     log=prepare_log, check_cancelled=self._check_cancelled,
+                                    manifest=manifest,
                                     on_progress=meter.step())
             if meter.bytes:
                 self._journal(f"Скачано перед записью: {_mb(meter.bytes)} за {_took(time.monotonic() - prepare_started)}.")
@@ -380,7 +422,9 @@ class UsbApi:
                 ensure_apks_downloaded(self.base_dir, self.base_dir / "apk", [f["local"] for f in plan["files"]],
                                         log=prepare_log, check_cancelled=self._check_cancelled,
                                         on_progress=meter.step())
-                missing = [f for f in plan["files"] if not Path(f["local"]).is_file()]
+                missing = [f for f in plan["files"]
+                           if not Path(f["local"]).is_file()
+                           or (f.get("size", 0) > 0 and Path(f["local"]).stat().st_size != f["size"])]
                 if missing and len(missing) < len(plan["files"]):
                     # «Файл не скачан» — тот же текст, что на Android: по нему окно «Нет интернета» (user_errors.js).
                     self._finish(False, f"Файл не скачан: «{Path(missing[0]['local']).name}» — проверьте интернет и "
@@ -398,6 +442,23 @@ class UsbApi:
             if not items:
                 self._finish(False, _nothing_to_write(problems))
                 return
+            # Комплект (например, CarKit) и файлы этапа должны скачаться ЦЕЛИКОМ — без одного файла флешка
+            # на магнитоле не сработает. Останавливаемся ДО форматирования и записи.
+            kit_problem = _check_shared_kit_ready(self.base_dir, shared_folder, manifest)
+            if kit_problem:
+                self._journal(kit_problem)
+                self._finish(False, kit_problem)
+                return
+            if not flash_block and manifest is not None:
+                step_missing = usb_step_missing_files(manifest, self.base_dir / "cars", model.dir,
+                                                      stage, stage_index, variant)
+                if step_missing:
+                    sample = ", ".join(step_missing[:2])
+                    msg = (f"Файлы этапа скачались не полностью — не хватает: {len(step_missing)} "
+                           f"({sample}). Проверьте интернет и повторите запись. Флешку программа не трогала.")
+                    self._journal(msg)
+                    self._finish(False, msg)
+                    return
             if problems:
                 self._journal("Скачалось не всё (подробности выше) — на флешку пойдут только скачанные файлы.")
             # Сценарий записи (UsbContext → stage["run"]) копирует ВЕСЬ выбор техника — и нескачанное тоже: «пойдут
@@ -468,6 +529,22 @@ class UsbApi:
                 write_flash_files(ctx, flash_block)
             else:
                 stage["run"](ctx)
+
+            # Пост-проверка на самой флешке: каждый записанный файл (и весь комплект shared_folder)
+            # должен реально присутствовать на флешке с точным размером, иначе флешка не сработает.
+            if plan is not None:
+                expected_on_flash = [(item["dest"], Path(item["local"]).stat().st_size) for item in plan["files"]]
+            else:
+                expected_on_flash = list(ctx.written_files)
+                expected_on_flash.extend(_expected_shared_files(self.base_dir, shared_folder))
+            verify_problems = verify_flash_files(drive_root, expected_on_flash, log=self._log)
+            if verify_problems:
+                sample = ", ".join(verify_problems[:3])
+                msg = (f"Проверка флешки не пройдена: на флешке не хватает или повреждены файлы "
+                       f"({len(verify_problems)} шт.: {sample}). Отформатируйте флешку или возьмите другую и повторите запись.")
+                self._journal(msg)
+                self._finish(False, msg)
+                return
         except InstallCancelled as exc:
             self._journal_write_stopped("остановлена техником", write_started)
             self._finish(False, str(exc))

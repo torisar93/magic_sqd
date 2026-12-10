@@ -16,7 +16,8 @@ import catalog_key
 from content_sync import (sync_scripts, sync_model_subfolder, sync_shared_folder, fetch_manifest,
                            prune_removed_models, prune_model_to_server, set_auth_cookie as _set_auth_cookie,
                            sync_early_access, sync_tree, model_on_server, prune_closed_stages, open_url,
-                           sync_model_definition, shared_folder_missing)
+                           sync_model_definition, shared_folder_missing, shared_folder_missing_files,
+                           _update_incomplete_marker)
 from scanner import scan_cars, model_status_color, rollup_status_color, _read_version, read_early_access
 import offline_pack
 import apk_catalog
@@ -648,8 +649,10 @@ def sync_shared_folder_for(cars_dir: str, base_url: str, folder_name: str, sink=
         return json.dumps({"downloaded": 0, "log": lines, "manifest": False, "missing": None})
     downloaded = sync_shared_folder(base_url, Path(cars_dir), folder_name, log=log,
                                      on_progress=_progress_cb("model"), on_bytes=on_bytes, manifest=manifest)
-    missing = shared_folder_missing(manifest, Path(cars_dir), folder_name)
-    return json.dumps({"downloaded": downloaded, "log": lines, "manifest": True, "missing": missing})
+    missing_files = shared_folder_missing_files(manifest, Path(cars_dir), folder_name)
+    _update_incomplete_marker(Path(cars_dir) / "_shared" / folder_name, bool(missing_files))
+    return json.dumps({"downloaded": downloaded, "log": lines, "manifest": True,
+                       "missing": len(missing_files), "missing_names": missing_files[:5]})
 
 
 def load_install_stages(model_key: str, files_root: str = "", ui_language: str = "ru") -> str:

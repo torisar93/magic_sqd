@@ -1017,6 +1017,57 @@ def prune_model_stale_files(base_dir: Path, model_dir: Path, manifest: dict[str,
     return removed
 
 
+FOLDER_INCOMPLETE_MARK = ".msqd_incomplete"
+
+
+def shared_folder_missing_files(manifest: dict[str, dict], cars_dir: Path, folder_name: str) -> list[str]:
+    """Относительные пути файлов cars/_shared/<folder_name>/, которых нет локально или чей размер/версия
+    не совпадают с манифестом сервера — не даёт писать на флешку неполный комплект (например CarKit без carkit.apk)."""
+    remote = f"cars/_shared/{folder_name}"
+    local_dir = Path(cars_dir) / "_shared" / folder_name
+    missing: list[str] = []
+    for item in filter_manifest(manifest, remote):
+        rel = item["path"][len(remote):].lstrip("/")
+        if rel and _is_stale(local_dir / rel, item):
+            missing.append(rel)
+    return sorted(missing)
+
+
+def shared_folder_missing(manifest: dict[str, dict], cars_dir: Path, folder_name: str) -> int:
+    return len(shared_folder_missing_files(manifest, cars_dir, folder_name))
+
+
+def usb_step_missing_files(manifest: dict[str, dict], cars_dir: Path, model_dir: Path,
+                           stage: dict, stage_index: int, variant: str | None = None) -> list[str]:
+    """Относительные пути файлов usb_files/step_N[/variant] модели из манифеста, которые не скачались или устарели."""
+    root, number = closed_stages.stage_location(Path(model_dir), stage, stage_index)
+    local_dir = root / "usb_files" / f"step_{number}"
+    if variant:
+        local_dir = local_dir / str(variant)
+    try:
+        rel_prefix = "cars/" + local_dir.resolve().relative_to(Path(cars_dir).resolve()).as_posix()
+    except ValueError:
+        return []
+    missing: list[str] = []
+    for item in filter_manifest(manifest, rel_prefix):
+        rel = item["path"][len(rel_prefix):].lstrip("/")
+        if rel and _is_stale(local_dir / rel, item):
+            missing.append(rel)
+    return sorted(missing)
+
+
+def _update_incomplete_marker(folder: Path, incomplete: bool) -> None:
+    marker = folder / FOLDER_INCOMPLETE_MARK
+    try:
+        if incomplete:
+            folder.mkdir(parents=True, exist_ok=True)
+            marker.write_text("incomplete\n", encoding="utf-8")
+        else:
+            marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def sync_shared_folder(base_dir: Path, name: str, log=lambda m: None,
                        check_cancelled=lambda: None, manifest: dict[str, dict] | None = None,
                        on_progress=lambda done, total, *args: None) -> int:
@@ -1032,9 +1083,23 @@ def sync_shared_folder(base_dir: Path, name: str, log=lambda m: None,
         return 0
     if manifest is None:
         manifest = fetch_manifest(url)
-    return sync_tree(url, f"cars/_shared/{name}", base_dir / "cars" / "_shared" / name,
-                     log=log, check_cancelled=check_cancelled, manifest=manifest,
-                     on_progress=on_progress)
+    cars_dir = base_dir / "cars"
+    local_dir = cars_dir / "_shared" / name
+    downloaded = sync_tree(url, f"cars/_shared/{name}", local_dir,
+                           log=log, check_cancelled=check_cancelled, manifest=manifest,
+                           on_progress=on_progress)
+    if manifest is not None:
+        missing = shared_folder_missing_files(manifest, cars_dir, name)
+        if missing:
+            check_cancelled()
+            log(f"Комплект «{name}»: не скачались {len(missing)} файл(ов) ({missing[0]}) — повторяю скачивание...")
+            time.sleep(1.0)
+            downloaded += sync_tree(url, f"cars/_shared/{name}", local_dir,
+                                    log=log, check_cancelled=check_cancelled, manifest=manifest,
+                                    on_progress=on_progress)
+            missing = shared_folder_missing_files(manifest, cars_dir, name)
+        _update_incomplete_marker(local_dir, bool(missing))
+    return downloaded
 
 
 def _model_wants_own_files(model_dir: Path) -> tuple[bool, bool]:
