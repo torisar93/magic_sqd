@@ -1382,7 +1382,21 @@ class InstallContext:
         if not pid.isdigit():
             # Ответ adb — в текст ошибки: «no devices/emulators found» здесь раньше терялся, и этот способ
             # (первый у Haval Jolion 2026) писал «магнитола не даёт pidof?», когда магнитолы просто нет
-            # (логи #786, #789).
+            # (логи #786, #789). Бывает и тихий отвал без stderr (логи #25211, #25240 — очередь пропускала
+            # 10 приложений подряд): проверяем get-state и при живой связи пробуем запасной ps -A.
+            detail = " ".join(((pid_result.stderr or "") + " " + (pid_result.stdout or "")).split())
+            if detail and device_unavailable_message(detail, during=self._device_confirmed):
+                raise AdbError(detail)
+            gone = check_device(self._adb)
+            if gone:
+                raise AdbError(gone)
+            ps_result = self.shell("ps -A", check=False)
+            for line in (ps_result.stdout or "").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[-1] == "system_server" and parts[1].isdigit():
+                    pid = parts[1]
+                    break
+        if not pid.isdigit():
             detail = " ".join(((pid_result.stderr or "") + " " + (pid_result.stdout or "")).split())
             raise AdbError("не удалось получить PID system_server (магнитола не даёт pidof?)"
                            + (f": {detail}" if detail else ""))

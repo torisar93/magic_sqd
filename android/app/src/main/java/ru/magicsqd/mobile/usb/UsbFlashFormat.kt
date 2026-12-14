@@ -4,6 +4,7 @@ import me.jahnen.libaums.core.driver.BlockDeviceDriver
 import me.jahnen.libaums.core.partition.Partition
 import me.jahnen.libaums.core.partition.PartitionTableEntry
 import me.jahnen.libaums.core.partition.PartitionTableFactory
+import ru.magicsqd.mobile.usb.libusb.LibusbException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -323,6 +324,13 @@ fun dumpRawSectors(partition: Partition, log: (String) -> Unit) {
     }
 }
 
+/** Сбой самой USB-шины (libusb/SCSI уже исчерпал внутренние повторы): дробить чанк 16КБ→512Б (18 таймаутов,
+ * логи #24309/#24465/#24520/#24726/#24917) бессмысленно — сразу отдаём ошибку наверх для отката на стандартный USB. */
+private fun isTransportDeadError(e: Throwable): Boolean =
+    generateSequence(e) { it.cause }.take(8).any {
+        it is LibusbException || it.message?.contains("MAX_RECOVERY_ATTEMPTS") == true
+    }
+
 private fun writeBlocksWithRetry(
     blockDevice: BlockDeviceDriver,
     lba: Long,
@@ -339,6 +347,7 @@ private fun writeBlocksWithRetry(
         } catch (e: Exception) {
             lastError = e
             log("  (запись LBA=$lba (${data.size} Б) упала, попытка ${attempt + 1}/$attempts: ${e.message})")
+            if (isTransportDeadError(e)) throw e
             Thread.sleep(300)
         }
     }
@@ -366,7 +375,7 @@ private fun zeroBlocksChunked(
             writeBlocksWithRetry(blockDevice, lba, payload, log, attempts = 3)
             written += count
         } catch (e: Exception) {
-            if (chunkSectors <= 1) throw e
+            if (isTransportDeadError(e) || chunkSectors <= 1) throw e
             chunkSectors = (chunkSectors / 2).coerceAtLeast(1)
             zeros = ByteArray(chunkSectors * BYTES_PER_SECTOR)
             log("  (уменьшаю блок очистки до ${chunkSectors * BYTES_PER_SECTOR} Б)")

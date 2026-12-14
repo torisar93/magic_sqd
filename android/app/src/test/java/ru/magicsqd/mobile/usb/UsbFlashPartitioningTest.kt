@@ -406,4 +406,23 @@ class UsbFlashPartitioningTest {
         assertTrue("Format failed: $res", res is FormatResult.Success)
         assertTrue("Expected writes up to 16 KB, got max=$maxWriteBytes", maxWriteBytes in 512..(16 * 1024))
     }
+
+    @Test
+    fun formatDiskMbrFat32_failsFastOnMaxRecoveryAttemptsWithout18Retries() {
+        val totalSectors = 32L * 1024 * 1024 * 2 // 32 ГБ
+        val inner = SparseBlockDevice(totalSectors)
+        var writeAttempts = 0
+        val deadDisk = object : BlockDeviceDriver by inner {
+            override fun write(deviceOffset: Long, buffer: ByteBuffer) {
+                writeAttempts++
+                throw java.io.IOException("MAX_RECOVERY_ATTEMPTS Exceeded while trying to transfer command to device")
+            }
+        }
+        val logs = mutableListOf<String>()
+        val res = formatDiskMbrFat32(deadDisk, "MAGICSQD") { logs += it }
+        assertTrue("Expected Failed on dead transport, got $res", res is FormatResult.Failed)
+        // Раньше цикл делал 18 попыток (16К→8К→4К→2К→1К→512Б × 3) до отката на стандартный USB (логи #24309/#24520/#24917).
+        assertEquals("Should abort after 1 attempt on MAX_RECOVERY_ATTEMPTS", 1, writeAttempts)
+        assertFalse("Should not shrink chunk size on MAX_RECOVERY_ATTEMPTS", logs.any { "уменьшаю блок" in it })
+    }
 }

@@ -351,3 +351,66 @@ def test_pc_dex_shell_accepts_success_with_concurrent_second_package(tmp_path, m
     # Не должно бросать AdbError (лог №23488).
     ctx.install_apk_dex_shell(apk)
 
+
+def test_pc_jdwp_detects_silent_disconnect_and_falls_back_to_ps(tmp_path, monkeypatch):
+    import threading
+    from app.install_context import AdbError, InstallContext, device_unavailable_message
+
+    ctx = InstallContext(
+        adb_path="adb",
+        device_serial="x9h_a01g",
+        model_dir=tmp_path,
+        selected_apks=[],
+        log_fn=lambda _m: None,
+        cancel_flag=threading.Event(),
+        device_confirmed=True,
+    )
+
+    # 1. Тихий отвал (логи #25211, #25240): pidof вернул пусто без stderr, а get-state говорит device not found →
+    # ошибка обязана распознаваться device_unavailable_message(), чтобы очередь остановилась и не пропустила 10 APK.
+    monkeypatch.setattr(ctx, "shell", lambda cmd, **k: types.SimpleNamespace(stdout="", stderr="", returncode=1))
+    monkeypatch.setattr(
+        ctx._adb,
+        "run",
+        lambda *a, **k: types.SimpleNamespace(stdout="", stderr="error: device 'x9h_a01g' not found", returncode=1),
+    )
+    with pytest.raises(AdbError) as exc_info:
+        ctx._jdwp_whitelist_packages(["org.smarttube.stable"])
+    assert device_unavailable_message(str(exc_info.value), during=True) is not None
+
+    # 2. Магнитола жива, но pidof пуст → запасной ps -A находит PID system_server (734) и доходит до forward.
+    forwarded = []
+
+    def fake_shell(cmd, **k):
+        if cmd == "pidof system_server":
+            return types.SimpleNamespace(stdout="", stderr="", returncode=1)
+        if cmd == "ps -A":
+            return types.SimpleNamespace(
+                stdout="USER PID PPID VSZ RSS WCHAN ADDR S NAME\nsystem 734 1 123 456 0 0 S system_server\n",
+                stderr="",
+                returncode=0,
+            )
+        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    def fake_run(*a, **k):
+        if a and a[0] == "get-state":
+            return types.SimpleNamespace(stdout="device\n", stderr="", returncode=0)
+        if a and a[0] == "forward":
+            forwarded.append(a)
+            return types.SimpleNamespace(stdout="", stderr="stop-after-pid-check", returncode=1)
+        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(ctx, "shell", fake_shell)
+    monkeypatch.setattr(ctx._adb, "run", fake_run)
+    with pytest.raises(AdbError):
+        ctx._jdwp_whitelist_packages(["org.smarttube.stable"])
+    assert ("forward", "tcp:0", "jdwp:734") in forwarded
+
+
+def test_android_jdwp_preserves_shell_failure_and_uses_ps_fallback():
+    session_kt = (ANDROID_KT / "usb" / "AdbSession.kt").read_text(encoding="utf-8")
+    jdwp_body = session_kt[session_kt.index("fun installApkJdwpWhitelist("):session_kt.index("fun installApkJdwpWhitelist(") + 1800]
+    assert "is AdbShellResult.Failed -> return AdbInstallResult.Failed(pidResult.reason)" in jdwp_body
+    assert 'runAdbShellCommand(transport, "ps -A", log)' in jdwp_body
+
+

@@ -310,11 +310,24 @@ object AdbSession {
                                 stagedPath: String? = null, apkName: String = "install.apk"): AdbInstallResult {
         val transport = requireTransport()
         if (packageName.isBlank()) return AdbInstallResult.Failed("не удалось прочитать имя пакета — нужно для JDWP-патча")
-        // 1) PID system_server
+        // 1) PID system_server (при обрыве связи не теряем причину Failed — иначе очередь пропустит все приложения)
         val pidResult = runAdbShellCommand(transport, "pidof system_server", log)
-        val pid = when (pidResult) {
+        var pid = when (pidResult) {
             is AdbShellResult.Output -> pidResult.text.trim().split(Regex("\\s+")).firstOrNull() ?: ""
-            else -> ""
+            is AdbShellResult.Failed -> return AdbInstallResult.Failed(pidResult.reason)
+            is AdbShellResult.Rejected -> return AdbInstallResult.Failed(pidResult.reason)
+        }
+        if (!pid.matches(Regex("\\d+"))) {
+            when (val psResult = runAdbShellCommand(transport, "ps -A", log)) {
+                is AdbShellResult.Failed -> return AdbInstallResult.Failed(psResult.reason)
+                is AdbShellResult.Rejected -> return AdbInstallResult.Failed(psResult.reason)
+                is AdbShellResult.Output -> {
+                    pid = psResult.text.lineSequence()
+                        .map { it.trim().split(Regex("\\s+")) }
+                        .firstOrNull { it.size >= 2 && it.last() == "system_server" && it[1].matches(Regex("\\d+")) }
+                        ?.get(1) ?: ""
+                }
+            }
         }
         if (!pid.matches(Regex("\\d+"))) return AdbInstallResult.Failed("не удалось получить PID system_server")
         // 2) JDWP-поток к процессу и патч белого списка
