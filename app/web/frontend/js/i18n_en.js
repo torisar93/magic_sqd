@@ -846,6 +846,10 @@ window.I18N_EN = {
   "Подключите компьютер к интернету (обычный Wi-Fi или кабель).": "Connect the computer to the internet (regular Wi-Fi or cable).",
   "Запустите этап ещё раз — файлы скачаются.": "Run the stage again — the files will be downloaded.",
   "Подключите телефон к интернету (мобильная сеть или обычный Wi-Fi).": "Connect the phone to the internet (mobile data or regular Wi-Fi).",
+  "Установка приложений на магнитоле ещё заблокирована": "App installation on the head unit is still locked",
+  "Магнитола принимает только разрешённые приложения — сначала этот запрет нужно снять отдельным этапом.": "The head unit only accepts allowed apps — this restriction has to be lifted by a separate stage first.",
+  "Выполните этап «Разблокировка установки приложений», если он есть у этой модели: этапы проходят по порядку, пропускать их нельзя.": "Run the “Unlock app installation” stage if this model has one: stages go in order and must not be skipped.",
+  "Затем запустите этот этап ещё раз.": "Then run this stage again.",
   "На магнитоле уже стоит другая версия": "Another version is already installed on the head unit",
   "Удалите это приложение на магнитоле (Настройки → Приложения).": "Remove this app on the head unit (Settings → Apps).",
 

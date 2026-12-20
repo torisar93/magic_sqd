@@ -79,6 +79,9 @@ const CASES = [
   ["Этих файлов нет на сервере: ginputbridge.apk, atlas_settings.apk. Модель изменили — выйдите из неё и откройте заново (или перезапустите программу), список приложений обновится.", "file_not_on_server"],
   ["Не скачаны приложения: GLauncher.Link.1.1.apk — без них установка невозможна. Проверьте интернет (компьютер не должен быть подключён к Wi-Fi магнитолы без интернета) и запустите установку заново.", "no_internet"],
   ["На магнитоле уже установлена версия «Yandex.apk» новее (или такая же), чем в этой сборке — Android не позволяет тихо откатить версию назад.", "version_conflict"],
+  // Запрет установки не снят: Haval M6 до 04.2026 без этапа «Разблокировка установки приложений» (№26193, ПК и Android)
+  ["Не удалось установить BackButton.apk ни одним из способов (adb install / pm install / pm install -S / localinstall.apk):\nadb push + pm install: Failure [INSTALL_FAILED_INVALID_APK: INSTALL_FAILED_APK_NOT_ALLOWED_TO_INSTALL]", "install_not_allowed"],
+  ["pm install: Failure [INSTALL_FAILED_INVALID_APK: INSTALL_FAILED_APK_NOT_ALLOWED_TO_INSTALL]", "install_not_allowed"],
   // Не ошибки техника — прежнее окно «отправьте разработчику» (логи #390, #299, #452, #718, #130)
   ["Ошибка установки: monji: session=1234 flags=0x116", null],
   ["3screen.apk: dex-хелпер не подтвердил успех (новых пакетов: нет): monji: session=1 flags=0x116", null],
