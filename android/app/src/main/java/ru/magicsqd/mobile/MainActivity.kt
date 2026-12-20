@@ -6,7 +6,10 @@ import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Log
@@ -107,6 +110,36 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "MainActivity"
         private const val INDEX_URL = "https://appassets.androidplatform.net/assets/index.html"
+        private const val CANNOT_DELIVER_BROADCAST = "android.app.RemoteServiceException\$CannotDeliverBroadcastException"
+        private var broadcastGuardInstalled = false  // на процесс: Activity пересоздаётся, цикл один
+    }
+
+    /** Android 13+ роняет программу RemoteServiceException$CannotDeliverBroadcastException прямо из главного цикла,
+     * когда система не смогла доставить ей широковещательное сообщение, пока она была в фоне (процесс «заморожен»).
+     * Это сбой доставки на стороне ОС: нашего кода в стеке нет, а лечить нечего. Логи №18595 (1.1.26) и №25608
+     * (1.1.31) — один и тот же OUKITEL WP28; автоотписка ресивера разрешения USB в 1.1.27 не помогла (во втором логе
+     * разрешение не запрашивалось). Ловим только этот класс и продолжаем цикл; любое другое исключение уходит дальше,
+     * в обработчик вылетов (installCrashHandler) — как раньше. */
+    private fun installBroadcastCrashGuard() {
+        if (Build.VERSION.SDK_INT < 33 || broadcastGuardInstalled) return
+        broadcastGuardInstalled = true
+        val logDir = applicationContext.filesDir
+        Handler(Looper.getMainLooper()).post {
+            while (true) {
+                try {
+                    Looper.loop()
+                    return@post  // loop() выходит только при остановке цикла
+                } catch (e: Throwable) {
+                    if (e.javaClass.name != CANNOT_DELIVER_BROADCAST) throw e
+                    InstallLogQueue.appendCurrent(
+                        logDir,
+                        "Android не смог доставить программе системное сообщение, пока она была в фоне " +
+                            "(CannotDeliverBroadcastException) — пропущено, программа продолжает работу.",
+                        false,
+                    )
+                }
+            }
+        }
     }
 
     /** Перехватывает необработанные исключения ЛЮБОГО потока (JVM-глобальная
@@ -142,6 +175,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installCrashHandler()
+        installBroadcastCrashGuard()
         // Явно, а не полагаясь только на неявный edge-to-edge от targetSdk 35 —
         // на некоторых OEM-прошивках (MIUI/HyperOS и т.п.) неявное поведение
         // применяется через раз, из-за чего контент оказывался НЕ на весь
