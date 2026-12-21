@@ -5,6 +5,7 @@ import threading
 from .adb_utils import Adb
 from .content_sync import ensure_apks_downloaded, not_on_server_message, sync_model_subfolder
 from .install_context import InstallContext, InstallCancelled, check_device, device_unavailable_message
+from .install_method_memory import STATE_FILENAME as METHOD_MEMORY_FILE, MethodMemory
 
 
 def _installed(ctx) -> list[dict]:
@@ -130,6 +131,7 @@ class InstallRunner:
                 preferred_install_method=preferred_install_method,
                 on_apk_progress=self.on_apk_install_progress,
                 device_confirmed=require_device,
+                method_memory=MethodMemory(self.base_dir / METHOD_MEMORY_FILE) if self.base_dir else None,
             )
             run_fn(ctx)
         except InstallCancelled as exc:

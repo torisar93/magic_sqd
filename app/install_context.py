@@ -14,6 +14,7 @@ from pathlib import Path
 from .adb_utils import Adb, AdbError
 from .apk_check import already_installed_message, file_problem, installed_base_apk, rejection_message
 from .apk_package import read_package_name, why_unreadable
+from .install_method_memory import MethodMemory, device_key
 from .scanner import read_apk_mock_location
 from .uninstall_helper import HELPER_NAME as UNINSTALL_HELPER_NAME, uninstall_via_helper
 
@@ -342,7 +343,8 @@ def _short_reason(exc, limit: int = 300) -> str:
 class InstallContext:
     def __init__(self, adb_path, device_serial, model_dir: Path, selected_apks,
                  log_fn, cancel_flag, ask_input_fn=None, shared_dir: Path | None = None,
-                 preferred_install_method: str = "", on_apk_progress=None, device_confirmed: bool = False):
+                 preferred_install_method: str = "", on_apk_progress=None, device_confirmed: bool = False,
+                 method_memory: MethodMemory | None = None):
         # on_apk_progress(путь, готово, всего, "running"/"done"/"error", фаза|None[, (шаг, шагов)]) — ход
         # установки каждого выбранного APK для очереди окна установки (см. install_selected_apks); шаги —
         # только у фазы grant (выдача разрешений, см. permission_progress).
@@ -390,6 +392,15 @@ class InstallContext:
         )
         # Свой способ модели из cars/_shared ("py:модуль.функция", см. parse_py_install_method) — вместо перебора.
         self._py_method = parse_py_install_method(preferred_install_method)
+        # Память способов по магнитолам между запусками (install_method_memory.py, как на Android): запомненный
+        # способ — впереди даже подсказки модели, реальный опыт с этой магнитолой важнее настройки каталога.
+        # None — без памяти (тесты, запуск без base_dir). Ключ магнитолы узнаётся на первом APK (_method_device).
+        self._method_memory = method_memory
+        self._method_device: str | None = None
+        self._method_device_known = False
+        self._remembered_method: int | None = None
+        # localinstall обновил уже стоящее приложение dex-хелпером — способ магнитолы этим не подтверждён.
+        self._updated_by_dex = False
         self._py_method_worked = False
         # Пакеты, которым уже выдали разрешения в этом запуске — чтобы
         # инлайн-выдача в localinstall/dex_shell и общая после установки
@@ -828,7 +839,11 @@ class InstallContext:
             order = [m for m in range(len(_INSTALL_METHOD_LABELS)) if m not in _EXCLUSIVE_METHODS]
             if self._preferred_method is not None:
                 order = [self._preferred_method, *(m for m in order if m != self._preferred_method)]
+            remembered = self._recall_method()
+            if remembered is not None:
+                order = [remembered, *(m for m in order if m != remembered)]
         for method in order:
+            self._updated_by_dex = False
             try:
                 self._install_with_method(method, path, extra_args)
             except SignatureMismatchError as exc:
@@ -866,6 +881,8 @@ class InstallContext:
             if method > 0 and method not in _EXCLUSIVE_METHODS:
                 self.log(f"Сработал способ установки APK: {_INSTALL_METHOD_LABELS[method]} — "
                          "дальше буду использовать его же для остальных приложений.")
+            if method not in _EXCLUSIVE_METHODS and not self._updated_by_dex:
+                self._remember_method(method)
             return
         if self._preferred_method in _EXCLUSIVE_METHODS:
             # Один способ без перебора — его причина и есть итог (без списка «ни одним из способов»).
@@ -875,6 +892,41 @@ class InstallContext:
             f"Не удалось установить {Path(path).name} ни одним из способов "
             "(adb install / pm install / pm install -S / localinstall.apk):\n" + "\n".join(errors)
         )
+
+    def _method_device_key(self) -> str | None:
+        """ro.product.name/ro.product.model магнитолы — один раз за запуск; не узнали — None (память не нужна)."""
+        if not self._method_device_known:
+            self._method_device_known = True
+            try:
+                out = self.shell('echo "$(getprop ro.product.name)|$(getprop ro.product.model)"',
+                                 check=False, timeout=30).stdout or ""
+            except AdbError:
+                out = ""
+            name, _, model = out.strip().splitlines()[-1].partition("|") if out.strip() else ("", "", "")
+            self._method_device = device_key(name, model)
+        return self._method_device
+
+    def _recall_method(self) -> int | None:
+        """Индекс способа, который в прошлый раз сработал на этой магнитоле (не системная папка), или None."""
+        if self._method_memory is None:
+            return None
+        if self._method_device_known:
+            return self._remembered_method
+        device = self._method_device_key()
+        key = self._method_memory.recall(device)
+        if key in INSTALL_METHOD_KEYS and INSTALL_METHOD_KEYS.index(key) not in _EXCLUSIVE_METHODS:
+            self._remembered_method = INSTALL_METHOD_KEYS.index(key)
+            self.log(f"Для этой магнитолы ({device}) в прошлый раз сработал способ «{key}» — начинаю с него.")
+        return self._remembered_method
+
+    def _remember_method(self, method: int) -> None:
+        if self._method_memory is None:
+            return
+        device = self._method_device_key()
+        key = INSTALL_METHOD_KEYS[method]
+        if self._method_memory.remember(device, key):
+            self._remembered_method = method
+            self.log(f"Запомнил: для магнитолы {device} работает способ «{key}» — в следующий раз начну с него.")
 
     @staticmethod
     def _signature_mismatch_message(path, exc) -> str:
@@ -1668,9 +1720,11 @@ class InstallContext:
             # localinstall уже сработал на этой магнитоле в сеансе или задан моделью (Chery DesaySV, обновлённый
             # Haval H3): уже стоящее приложение — обновление dex-хелпером (Android так же, логи №2786, №3031).
             localinstall_expected = self._install_method == _LOCALINSTALL_METHOD or (
-                self._install_method is None and self._preferred_method == _LOCALINSTALL_METHOD)
+                self._install_method is None
+                and _LOCALINSTALL_METHOD in (self._preferred_method, self._remembered_method))
             if expected and expected in before and localinstall_expected:
                 self._update_with_dex_shell(path, expected)
+                self._updated_by_dex = True
                 return
             status = localinstall_status(_completed_text(self.shell("logcat -d -s LocalInstall", check=False)))
             reason = " ".join(part for part in (text, status) if part)
