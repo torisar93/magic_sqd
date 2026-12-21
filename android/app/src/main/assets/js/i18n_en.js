@@ -1671,6 +1671,8 @@ window.I18N_EN = {
   "VX дорест": "VX pre-facelift",
   "VX рест 3 экрана": "VX facelift 3 screens",
   "Windows форматирует в FAT32 только флешки до 32 ГБ, а {p1} — {p2} ГБ. Возьмите флешку до 32 ГБ или отформатируйте эту в FAT32 сторонней программой (например, Rufus) и запишите без форматирования.": "Windows formats only flash drives up to 32 GB as FAT32, and {p1} is {p2} GB. Use a flash drive up to 32 GB or format this one as FAT32 with a third-party program (for example, Rufus) and write without formatting.",
+  "Флешка переразмечена в MBR и отформатирована, но не получила букву {p1} ({p2}). Выньте флешку, вставьте снова, выберите её в списке и запишите без форматирования.": "The flash drive was repartitioned to MBR and formatted, but did not get the drive letter {p1} ({p2}). Remove the flash drive, insert it again, select it in the list and write without formatting.",
+  "Старая разметка флешки стёрта, а новую создать не удалось ({p1}). Выньте флешку и вставьте снова; если она не появится в списке, отформатируйте её в Rufus (схема MBR) и запишите без форматирования.": "The old partition table of the flash drive was erased, but a new one could not be created ({p1}). Remove the flash drive and insert it again; if it does not appear in the list, format it with Rufus (MBR scheme) and write without formatting.",
   "X70 после дек 2025": "X70 after Dec 2025",
   "X70 рест": "X70 facelift",
   "[{p1}] Внимание: нет stages.py в {p2}": "[{p1}] Warning: no stages.py in {p2}",

@@ -23,6 +23,7 @@ def win(monkeypatch):
     module._kernel32.GetOEMCP.return_value = 866
     monkeypatch.setattr(module, "assert_safe_to_format", lambda letter, base_dir: None)
     monkeypatch.setattr(module, "find_powershell_path", lambda: "powershell.exe")
+    monkeypatch.setattr(module, "ensure_mbr", lambda *a, **k: False)  # разметка — tests/test_usb_mbr_win.py
     yield module
     sys.modules.pop("app.usb_utils_win", None)
 

@@ -308,7 +308,7 @@ def test_macos_format_drive_uses_uppercase_ascii_label(tmp_path, monkeypatch):
 
     # Лог №23495: «Tiggo7L» в смешанном регистре ронял diskutil eraseDisk FAT32; кириллица тоже недопустима.
     mount = usb_utils_mac.format_drive("/Volumes/OLD", "FAT32", "Tiggo 7L Рест", tmp_path)
-    assert calls[0] == ["diskutil", "eraseDisk", "FAT32", "TIGGO7L", "/dev/disk4"]
+    assert calls[0] == ["diskutil", "eraseDisk", "FAT32", "TIGGO7L", "MBR", "/dev/disk4"]
     assert mount == "/Volumes/TIGGO7L"
 
     # Если в имени только кириллица — откат на CARINSTALL.

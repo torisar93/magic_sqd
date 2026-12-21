@@ -3,10 +3,14 @@
 usb_utils_mac.py (реализация через diskutil)."""
 from __future__ import annotations
 import ctypes
+import json
 import os
+import re
+import shutil
 import string
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -183,6 +187,11 @@ def format_drive(letter: str, filesystem: str, label: str, base_dir: Path, log=l
                                f"{total.value / 1024 ** 3:.1f} ГБ. Возьмите флешку до 32 ГБ или отформатируйте эту "
                                "в FAT32 сторонней программой (например, Rufus) и запишите без форматирования.")
 
+    # GPT-флешку сначала переразмечаем в MBR — и там же форматируем (см. ensure_mbr).
+    if ensure_mbr(drive_letter, filesystem, safe_label, log):
+        log("Форматирование завершено.")
+        return
+
     log(f"Форматирование {letter}\\ в {filesystem}...")
     # Вывод PowerShell — в UTF-8: иначе русская ошибка приходила кракозябрами (логи №3755, №7806).
     ps_command = (
@@ -210,6 +219,8 @@ def format_drive(letter: str, filesystem: str, label: str, base_dir: Path, log=l
 
 # Хвост ошибки PowerShell после самого сообщения: место в команде, идентификаторы.
 _PS_ERROR_TAIL = ("At line", "строка:", "+ ", "Activity ID", "Идентификатор действия")
+# «Format-Volume : …», «Get-Partition : …» — ошибка командлета PowerShell (а не вывод format.com).
+_PS_CMDLET_ERROR = re.compile(r"^[A-Za-z]+-[A-Za-z]+ : ")
 
 
 def _first_error_line(text: str) -> str:
@@ -218,7 +229,7 @@ def _first_error_line(text: str) -> str:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not lines:
         return ""
-    if not lines[0].startswith("Format-Volume"):
+    if not _PS_CMDLET_ERROR.match(lines[0]):
         return lines[-1]
     head = [lines[0]]
     for line in lines[1:]:
@@ -250,3 +261,185 @@ def _format_com(drive_letter: str, filesystem: str, safe_label: str) -> subproce
     result.stdout = decode_console(result.stdout or b"", oem, ansi)
     result.stderr = decode_console(result.stderr or b"", oem, ansi)
     return result
+
+
+# --- Разметка MBR -------------------------------------------------------------------------------------------------
+# Магнитолы (Geely Coolray H30 и др.) читают только флешки с разметкой MBR, а большинство новых флешек — в GPT.
+# Format-Volume и format.com меняют только файловую систему тома, разметку оставляют как была. Поэтому GPT-флешку
+# переразмечаем целиком: MBR и один раздел на весь объём (так же делают Android — UsbFlashFormat.kt — и macOS —
+# usb_utils_mac.format_drive).
+_MBR_BUSES = {"USB", "SD", "MMC"}           # только съёмные носители: внешний USB-диск с GPT тоже USB, но см. ниже
+_MBR_MAX_DISK = 2 * 1024 ** 4               # MBR не адресует больше 2 ТБ
+_MBR_MAX_OTHER_PARTITIONS = 1024 ** 3       # служебные разделы GPT (MSR, EFI) — сотни МБ; больше — чьи-то данные
+_MBR_FS = {"FAT32": "FAT32", "EXFAT": "exFAT", "NTFS": "NTFS"}
+_MBR_DISK_CHANGED = "DISK_CHANGED"
+
+_DISK_INFO_PS = (
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; "
+    "$p = Get-Partition -DriveLetter __LETTER__; $d = $p | Get-Disk; "
+    "$others = @(Get-Partition -DiskNumber $d.Number | Where-Object { $_.PartitionNumber -ne $p.PartitionNumber }); "
+    "[pscustomobject]@{ Number = [int]$d.Number; Style = [string]$d.PartitionStyle; Bus = [string]$d.BusType; "
+    "Size = [int64]$d.Size; IsSystem = [bool]$d.IsSystem; IsBoot = [bool]$d.IsBoot; "
+    "OthersWithLetter = @($others | Where-Object { [int]$_.DriveLetter -ne 0 }).Count; "
+    "OthersSize = [int64](($others | Measure-Object Size -Sum).Sum) } | ConvertTo-Json -Compress"
+)
+
+# Отдельным файлом, а не -Command: тот же скрипт при нехватке прав запускается повторно с повышением (UAC), а
+# Start-Process -Verb RunAs не отдаёт вывод — результат пишется в файл. stage — докуда дошли: после «cleared» старой
+# разметки уже нет, и откатываться на обычное форматирование нечем.
+_REPARTITION_PS = r"""param([string]$ResultPath)
+$ErrorActionPreference = 'Stop'
+$stage = 'check'
+function Save-Result($ok, $err) {
+    [pscustomobject]@{ ok = $ok; stage = $stage; error = $err } | ConvertTo-Json -Compress |
+        Set-Content -LiteralPath $ResultPath -Encoding UTF8
+}
+try {
+    $d = Get-Partition -DriveLetter __LETTER__ | Get-Disk
+    if ($d.Number -ne __NUMBER__ -or $d.IsSystem -or $d.IsBoot) { throw '__CHANGED__' }
+    Clear-Disk -Number $d.Number -RemoveData -RemoveOEM -Confirm:$false
+    $stage = 'cleared'
+    $style = [string](Get-Disk -Number $d.Number).PartitionStyle
+    if ($style -eq 'RAW') { Initialize-Disk -Number $d.Number -PartitionStyle MBR }
+    elseif ($style -ne 'MBR') { Set-Disk -Number $d.Number -PartitionStyle MBR }
+    $part = New-Partition -DiskNumber $d.Number -UseMaximumSize -MbrType __MBRTYPE__
+    $stage = 'partitioned'
+    $part | Format-Volume -FileSystem __FS__ -NewFileSystemLabel '__LABEL__' -Confirm:$false -Force | Out-Null
+    $stage = 'formatted'
+    $part = Get-Partition -DiskNumber $d.Number -PartitionNumber $part.PartitionNumber
+    if ([string]$part.DriveLetter -ne '__LETTER__') { $part | Set-Partition -NewDriveLetter __LETTER__ }
+    $stage = 'done'
+    Save-Result $true ''
+} catch {
+    $cmd = if ($_.InvocationInfo -and $_.InvocationInfo.MyCommand) { $_.InvocationInfo.MyCommand.Name + ' : ' } else { '' }
+    Save-Result $false ($cmd + $_.Exception.Message)
+    exit 1
+}
+"""
+
+
+def _ps_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _disk_info(drive_letter: str) -> tuple[dict | None, str]:
+    """Диск, на котором лежит том drive_letter: разметка, шина, размер, другие разделы. (None, ошибка) — если
+    узнать не удалось: тогда разметку не трогаем."""
+    try:
+        result = subprocess.run(
+            [find_powershell_path(), "-NoProfile", "-NonInteractive", "-Command",
+             _DISK_INFO_PS.replace("__LETTER__", drive_letter)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=60, creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+    if result.returncode != 0:
+        return None, _first_error_line(result.stderr or result.stdout) or f"код {result.returncode}"
+    lines = [line for line in (result.stdout or "").splitlines() if line.strip()]
+    try:
+        info = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return None, f"непонятный ответ: {(result.stdout or '').strip()[:200]}"
+    return (info, "") if isinstance(info, dict) else (None, "непонятный ответ")
+
+
+def _mbr_skip_reason(info: dict, filesystem: str) -> str | None:
+    """Почему эту GPT-флешку переразмечать нельзя (None — можно). Стирается ВЕСЬ диск, а не только выбранный том —
+    поэтому только съёмный носитель, на котором кроме этого тома нет ничего, кроме служебных разделов."""
+    if info.get("IsSystem") or info.get("IsBoot"):
+        return "это системный диск"
+    bus = str(info.get("Bus") or "")
+    if bus.upper() not in _MBR_BUSES:
+        return f"это не флешка (шина {bus or 'неизвестна'})"
+    size = int(info.get("Size") or 0)
+    if size >= _MBR_MAX_DISK:
+        return "объём больше 2 ТБ"
+    if int(info.get("OthersWithLetter") or 0) > 0:
+        return "на ней есть другие разделы с буквой диска"
+    if int(info.get("OthersSize") or 0) > _MBR_MAX_OTHER_PARTITIONS:
+        return "на ней есть другие разделы с данными"
+    if filesystem.upper() == "FAT32" and size > _FAT32_FORMAT_LIMIT:
+        return f"весь накопитель — {size / 1024 ** 3:.1f} ГБ, а Windows форматирует в FAT32 только до 32 ГБ"
+    return None
+
+
+def _run_repartition(script: Path, result_path: Path, elevated: bool) -> dict:
+    """Запускает скрипт переразметки (с повышением прав — через UAC) и читает его результат."""
+    result_path.unlink(missing_ok=True)
+    powershell = find_powershell_path()
+    if elevated:
+        args = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{script}" "{result_path}"'
+        command = [powershell, "-NoProfile", "-NonInteractive", "-Command",
+                   "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                   f"$p = Start-Process -FilePath {_ps_quote(powershell)} -ArgumentList {_ps_quote(args)} "
+                   "-Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode"]
+    else:
+        command = [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                   "-File", str(script), str(result_path)]
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=900, creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
+        run_error = _first_error_line(run.stderr or run.stdout) or f"код {run.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        run_error = str(exc)
+    try:
+        outcome = json.loads(result_path.read_text(encoding="utf-8-sig"))
+        if isinstance(outcome, dict):
+            return outcome
+    except (OSError, ValueError):
+        pass
+    # Результата нет — скрипт не запустился (отказ в UAC, политика): диск не тронут.
+    return {"ok": False, "stage": "check", "error": run_error}
+
+
+def ensure_mbr(drive_letter: str, filesystem: str, safe_label: str, log=lambda m: None) -> bool:
+    """drive_letter — без двоеточия. True — флешка переразмечена в MBR И отформатирована (форматировать ещё раз не
+    нужно, буква та же). False — разметка уже MBR, переразмечать нельзя или не удалось, не тронув диск: вызывающий
+    форматирует как обычно. RuntimeError — старая разметка стёрта, а новую довести до конца не удалось."""
+    info, error = _disk_info(drive_letter)
+    if info is None:
+        log(f"Не удалось узнать разметку флешки ({error}) — форматирую без её проверки.")
+        return False
+    style = str(info.get("Style") or "").upper()
+    if style == "MBR":
+        return False
+    reason = _mbr_skip_reason(info, filesystem)
+    if reason:
+        log(f"Флешка размечена в {style or '?'}, но {reason} — разметку не трогаю, только форматирую.")
+        return False
+
+    log(f"Флешка размечена в {style} — многие магнитолы читают только MBR. Переразмечаю флешку в MBR и форматирую в {filesystem}...")
+    work_dir = Path(tempfile.mkdtemp(prefix="magicsqd_mbr_"))
+    try:
+        script = work_dir / "repartition.ps1"
+        result_path = work_dir / "result.json"
+        fs = _MBR_FS[filesystem.upper()]
+        script.write_text(
+            _REPARTITION_PS.replace("__LETTER__", drive_letter).replace("__NUMBER__", str(int(info["Number"])))
+            .replace("__MBRTYPE__", "FAT32" if fs == "FAT32" else "IFS").replace("__FS__", fs)
+            .replace("__CHANGED__", _MBR_DISK_CHANGED).replace("__LABEL__", safe_label.replace("'", "")),
+            encoding="utf-8-sig")  # с BOM: без него Windows PowerShell 5.1 читает .ps1 в ANSI-кодировке
+        outcome = _run_repartition(script, result_path, elevated=False)
+        if not outcome.get("ok") and outcome.get("stage") == "check" \
+                and _MBR_DISK_CHANGED not in str(outcome.get("error")):
+            log(f"Без прав администратора не вышло ({_first_error_line(str(outcome.get('error')))}) — "
+                "подтвердите запрос Windows на изменение флешки.")
+            outcome = _run_repartition(script, result_path, elevated=True)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+    if outcome.get("ok"):
+        log("Флешка переразмечена в MBR.")
+        return True
+    error = _first_error_line(str(outcome.get("error") or "")) or "неизвестная ошибка"
+    if outcome.get("stage") == "check":
+        log(f"Сменить разметку на MBR не удалось ({error}) — форматирую без смены разметки.")
+        return False
+    if outcome.get("stage") == "formatted":
+        raise RuntimeError(f"Флешка переразмечена в MBR и отформатирована, но не получила букву {drive_letter} "
+                           f"({error}). Выньте флешку, вставьте снова, выберите её в списке и запишите без "
+                           "форматирования.")
+    raise RuntimeError(f"Старая разметка флешки стёрта, а новую создать не удалось ({error}). Выньте флешку и "
+                       "вставьте снова; если она не появится в списке, отформатируйте её в Rufus (схема MBR) и "
+                       "запишите без форматирования.")

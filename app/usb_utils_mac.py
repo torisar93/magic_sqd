@@ -167,9 +167,11 @@ def format_drive(letter: str, filesystem: str, label: str, base_dir: Path, log=l
     fs_name = _FS_NAMES.get(filesystem, filesystem)
 
     log(f"Форматирование {letter} в {filesystem}...")
+    # Схема MBR явно: без неё eraseDisk размечает в GPT, а магнитолы (Geely Coolray H30 и др.) читают только MBR —
+    # так же размечают Windows (usb_utils_win.ensure_mbr) и Android (UsbFlashFormat.kt).
     try:
         result = subprocess.run(
-            ["diskutil", "eraseDisk", fs_name, safe_label, f"/dev/{whole_disk}"],
+            ["diskutil", "eraseDisk", fs_name, safe_label, "MBR", f"/dev/{whole_disk}"],
             capture_output=True, text=True, timeout=600,
         )
     except subprocess.TimeoutExpired as exc:
