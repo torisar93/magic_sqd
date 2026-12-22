@@ -3,6 +3,13 @@
    без сборки/фреймворков — тот же дух, что и у desktop-фронтенда
    (см. app/web/frontend/js/dom.js), но код независимый. */
 
+/* В старом WebView без dvh окно растягивалось на всю длину списка, поэтому свайп ничего не прокручивал.
+   Проверяем поддержку на height, поскольку переменная примет даже неизвестную единицу. */
+:root { --viewport-height: 100vh; }
+@supports (height: 100dvh) {
+  :root { --viewport-height: 100dvh; }
+}
+
 :root {
   --bg: #14161a;
   --bg-elevated: #1c1f25;
@@ -688,7 +695,7 @@ button.danger {
 }
 
 .modal-box.info-modal {
-  max-height: calc(100dvh - 32px);
+  max-height: calc(var(--viewport-height) - 32px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
@@ -702,7 +709,7 @@ button.danger {
    Селектор с .modal-overlay нужен, чтобы перебить общее правило окон из refinement05.css
    (.modal-overlay .modal-box: фон/граница/тень с !important, скругление 22px, отступ 28px). */
 .modal-overlay .modal-box.otg-hint-box {
-  --otg-w: min(calc(100vw - 28px), 380px, calc((100dvh - 32px) * 0.5867));
+  --otg-w: min(calc(100vw - 28px), 380px, calc((var(--viewport-height) - 32px) * 0.5867));
   width: var(--otg-w);
   max-width: none;
   aspect-ratio: 440 / 750;
@@ -1088,8 +1095,8 @@ button.danger {
 html, body { background: var(--bg); }
 
 #app {
-  min-height: 100dvh;
-  height: 100dvh;
+  min-height: var(--viewport-height);
+  height: var(--viewport-height);
   background:
     radial-gradient(circle at 14% -8%, rgba(13, 141, 109, 0.19), transparent 34%),
     radial-gradient(circle at 98% 7%, rgba(46, 100, 121, 0.12), transparent 31%),
@@ -1359,7 +1366,7 @@ html, body { background: var(--bg); }
 /* Окно «Доступна новая версия» (см. app.js: onUpdateCheckResult): длинный список изменений прокручивается
    ВНУТРИ окна, заголовок и кнопки «Обновить»/«Позже» всегда видны. Селектор с .modal-overlay — чтобы
    перебить общий overflow:auto для .modal-box из ui-lab.css. */
-.modal-overlay .modal-box.update-modal { overflow: hidden; max-height: calc(100dvh - 32px); }
+.modal-overlay .modal-box.update-modal { overflow: hidden; max-height: calc(var(--viewport-height) - 32px); }
 .update-modal > * { flex: none; }
 .update-modal > p { margin: 0; }
 .update-modal .update-title { font-weight: 600; font-size: 17px; }
@@ -1404,7 +1411,7 @@ html, body { background: var(--bg); }
 
 /* Проигрыватель видео этапа поверх приложения (см. app.js: showVideoOverlay) */
 .modal-overlay.video-overlay { padding: 0; background: #000; flex-direction: column; align-items: center; justify-content: center; z-index: 120; }
-.video-overlay video { width: 100%; max-height: calc(100dvh - 120px); background: #000; }
+.video-overlay video { width: 100%; max-height: calc(var(--viewport-height) - 120px); background: #000; }
 .video-overlay .video-overlay-title { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 18px); left: 16px; right: 72px; color: #e9eff2; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-overlay .video-overlay-close { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 8px); right: 10px; width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 20px; z-index: 2; }
 .video-overlay .video-overlay-status { color: #f3c6c6; min-height: 1.4em; margin: 12px 16px 0; text-align: center; }

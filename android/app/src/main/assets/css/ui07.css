@@ -26,7 +26,7 @@
 .usb-step-card>.app-selection-card{border:0;border-top:1px solid #c8ede422;border-bottom:1px solid #c8ede422;border-radius:0;box-shadow:none;background:none;padding:13px 0;gap:12px}
 .usb-step-card .app-selection-copy h3{font-size:15px}.usb-step-card .app-selection-total{font-size:13px;margin-top:5px}
 .is-running>.app-selection-card{display:none!important}
-dialog.apps-picker-dialog{width:min(680px,calc(100vw - 32px));height:min(840px,calc(100dvh - 32px));max-width:none;max-height:none;padding:0!important;overflow:hidden;border-radius:20px;box-sizing:border-box}
+dialog.apps-picker-dialog{width:min(680px,calc(100vw - 32px));height:min(840px,calc(var(--viewport-height) - 32px));max-width:none;max-height:none;padding:0!important;overflow:hidden;border-radius:20px;box-sizing:border-box}
 dialog.apps-picker-dialog[open]{display:flex;flex-direction:column;gap:0}
 .apps-picker-heading{display:flex;align-items:center;gap:12px;padding:19px 20px 16px;border-bottom:1px solid #d1eee420;flex-shrink:0}
 .apps-picker-heading>div{flex:1;min-width:0}
@@ -61,4 +61,4 @@ dialog.apps-picker-dialog[open]{display:flex;flex-direction:column;gap:0}
 .apps-picker-empty{padding:24px 0;margin:0;font-size:14px;line-height:1.6;color:#b5cbd5}
 .apps-picker-actions{display:flex;align-items:center;gap:12px;flex-shrink:0;margin:0;padding:16px 20px calc(16px + env(safe-area-inset-bottom,0px));border-top:1px solid #c4e6e124;background:linear-gradient(120deg,#293d45,#20323c)}
 .apps-picker-actions>button{flex:1;min-width:0;width:auto;min-height:48px;height:48px;padding:11px 16px;margin:0;font-size:15px}
-@media(max-width:600px){dialog.apps-picker-dialog{width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;margin:0;border-radius:0;border-left:0!important;border-right:0!important;border-top:0!important}.apps-picker-heading{padding:16px var(--mobile-gutter) 14px}.apps-picker-search-wrap{padding:14px var(--mobile-gutter) 12px}.apps-picker-body{padding:0 var(--mobile-gutter) 16px}.apps-picker-actions{padding-left:var(--mobile-gutter);padding-right:var(--mobile-gutter)}.apps-picker-heading h2{font-size:22px}}
+@media(max-width:600px){dialog.apps-picker-dialog{width:100vw;height:var(--viewport-height);max-width:100vw;max-height:var(--viewport-height);margin:0;border-radius:0;border-left:0!important;border-right:0!important;border-top:0!important}.apps-picker-heading{padding:16px var(--mobile-gutter) 14px}.apps-picker-search-wrap{padding:14px var(--mobile-gutter) 12px}.apps-picker-body{padding:0 var(--mobile-gutter) 16px}.apps-picker-actions{padding-left:var(--mobile-gutter);padding-right:var(--mobile-gutter)}.apps-picker-heading h2{font-size:22px}}

@@ -11,7 +11,7 @@
   gap: 0;
   width: 100%;
   max-width: 560px;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(var(--viewport-height) - 24px);
   margin: 0;
   padding: 0 !important;
   overflow: hidden;
@@ -245,11 +245,11 @@
 @keyframes menu13-enter { from { opacity: .2; transform: translateY(24px); } to { opacity: 1; transform: none; } }
 @media (min-width: 620px) {
   .menu13-overlay { align-items: center; padding: 24px; }
-  .menu13-overlay .menu13-sheet { border: 1px solid #c0ebdb2b !important; border-radius: 24px; max-height: calc(100dvh - 48px); }
+  .menu13-overlay .menu13-sheet { border: 1px solid #c0ebdb2b !important; border-radius: 24px; max-height: calc(var(--viewport-height) - 48px); }
 }
 @media (max-height: 480px) {
   .menu13-overlay { padding: 8px 0; }
-  .menu13-overlay .menu13-sheet { max-height: calc(100dvh - 16px); }
+  .menu13-overlay .menu13-sheet { max-height: calc(var(--viewport-height) - 16px); }
   .menu13-heading { min-height: 68px; padding-block: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {

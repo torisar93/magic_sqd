@@ -56,7 +56,7 @@ progress.usb-operation-progress:indeterminate::-webkit-progress-bar{background:t
 .usb-bundle-note>.ui-icon{width:18px;height:18px;min-width:18px}.usb-bundle-note>.ui-icon svg{width:18px;height:18px}
 .usb-apk-picker>.stage-apps-list{padding:8px}
 .usb-stage .stage-variants{margin:0}
-.usb-instruction-overlay .usb-instruction-dialog{padding:20px;width:100%;max-width:600px;max-height:calc(100dvh - 28px);display:flex;flex-direction:column;gap:16px;border-radius:18px}
+.usb-instruction-overlay .usb-instruction-dialog{padding:20px;width:100%;max-width:600px;max-height:calc(var(--viewport-height) - 28px);display:flex;flex-direction:column;gap:16px;border-radius:18px}
 .usb-instruction-heading{display:flex;align-items:center;gap:11px;flex-shrink:0}
 .usb-instruction-heading>.ui-icon{color:#abe9d3}
 .usb-instruction-heading h2{margin:0;font-size:20px;line-height:1.3;flex:1;letter-spacing:-.3px}
