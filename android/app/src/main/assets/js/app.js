@@ -679,6 +679,10 @@
     reset.onclick=()=>{pickerSearchEl.value="";pickerSearchEl.dispatchEvent(new Event("input",{bubbles:true}));pickerSearchEl.focus();};
     document.getElementById("cat-count").textContent="";
     clear(listEl);
+    if (carsData?.error) {
+      listEl.appendChild(el("p", { class: "empty-hint", text: "Не удалось прочитать каталог. Откройте «Настройки» → «Обновить каталог»." }));
+      return;
+    }
     if (!items.length) {
       listEl.appendChild(el("p", { class: "empty-hint", text: "Ничего не найдено. Попробуйте другой запрос." }));
       return;

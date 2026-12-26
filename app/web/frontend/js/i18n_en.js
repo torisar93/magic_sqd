@@ -64,6 +64,8 @@ window.I18N_EN = {
   "Отклонить": "Decline",
   "Всё равно открыть": "Open anyway",
   "Ничего не найдено": "Nothing found",
+  "Не удалось прочитать каталог. Откройте «Настройки» → «Проверить обновления».": "Couldn't read the catalog. Open Settings → Check for updates.",
+  "Не удалось прочитать каталог. Откройте «Настройки» → «Обновить каталог».": "Couldn't read the catalog. Open Settings → Update catalog.",
   "Ничего не найдено.": "Nothing found.",
   "Свернуть ▼": "Collapse ▼",
   "Развернуть": "Expand",

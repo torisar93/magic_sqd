@@ -161,7 +161,7 @@
     logBtn.addEventListener('click',()=>setLogExpanded(true));
     container.querySelector('.cat-top-actions').prepend(logBtn);
     container.querySelector('#catalog-admin-toggle').title='Аккаунт';
-    await reload();
+    await reload({ startup: true });
   }
 
   // Кнопка/попап сама теперь ВСЕГДА видна (см. init() — общий вход в
@@ -198,8 +198,17 @@
     document.querySelector(".catalog")?.classList.toggle("is-admin-mode", !!enabled);
   }
 
-  async function reload() {
-    data = await window.pywebview.api.scanner_list_cars();
+  async function reload({ startup = false } = {}) {
+    try {
+      const next = await window.pywebview.api.scanner_list_cars();
+      if (!Array.isArray(next?.brands)) throw new Error(next?.error || "scanner_list_cars");
+      data = next;
+    } catch (error) {
+      // sync_startup запускается только после init. Ошибка в локальной копии не должна блокировать её замену.
+      if (!startup) throw error;
+      console.error("Ошибка чтения каталога", error);
+      data = { brands: [], readError: true };
+    }
     showBrandStep();
   }
 
@@ -377,6 +386,11 @@
       : view.items;
     document.getElementById("cat-count").textContent = `Показано: ${visibleItems.length}`;
     gridEl.innerHTML = "";
+    if (data?.readError) {
+      emptyEl.hidden = true;
+      gridEl.append(LabUI.n("p", "catalog-empty", "Не удалось прочитать каталог. Откройте «Настройки» → «Проверить обновления»."));
+      return;
+    }
     // Показываем "Ничего не найдено" только когда пусто именно из-за
     // введённого поискового запроса — иначе тот же текст ошибочно всплывал
     // при первом запуске (каталог ещё не синхронизирован, items пуст без
