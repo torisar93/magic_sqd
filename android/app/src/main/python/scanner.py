@@ -206,7 +206,7 @@ def model_status_color(model: ModelInfo) -> str:
             updated = datetime.fromisoformat(model.updated_at)
         except ValueError:
             updated = None
-        if updated is not None and datetime.now() - updated < timedelta(hours=_RECENTLY_UPDATED_HOURS):
+        if updated is not None and datetime.now(updated.tzinfo) - updated < timedelta(hours=_RECENTLY_UPDATED_HOURS):
             return "blue"
     if model.status == "needs_review":
         return "yellow"
