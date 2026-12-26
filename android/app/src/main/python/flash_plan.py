@@ -115,9 +115,13 @@ def _expand(local: str, remote: str | None, manifest: dict | None, keys: list):
 
 
 def _size(path: Path, entry) -> int:
+    # План составляется до докачки. Проверять новый файл по размеру старой копии нельзя (№27642).
+    expected = entry.get("size") if isinstance(entry, dict) else None
+    if type(expected) is int and expected > 0:
+        return expected
     try:
-        return path.stat().st_size if path.is_file() else int((entry or {}).get("size") or 0)
-    except (OSError, TypeError, ValueError):
+        return path.stat().st_size if path.is_file() else 0
+    except OSError:
         return 0
 
 

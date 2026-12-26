@@ -206,7 +206,9 @@ def test_computer_out_of_space_before_writing_is_not_blamed_on_the_flash(env, mo
     run(env)
     finished = env.events[-1]
     assert finished["kind"] == "usb_finished" and finished["success"] is False
-    assert finished["message"].startswith("На диске компьютера (свободно ")
+    drive = env.api.base_dir.drive
+    where = f"{drive}, " if drive else ""
+    assert finished["message"].startswith(f"На диске компьютера ({where}свободно ")
     assert "Запись на флешку не начиналась." in finished["message"] and "No space left on device" in finished["message"]
     assert not any(line.startswith("Пишу на флешку") for line in journal(env))
 

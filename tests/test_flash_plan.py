@@ -113,6 +113,29 @@ def test_missing_file_stays_in_the_plan(tmp_path):
     assert dests(result) == ["lost.apk"] and result["files"][0]["size"] == 0
 
 
+@pytest.mark.parametrize("size", [113704551, 2])
+def test_plan_expects_downloaded_size_instead_of_stale_cache(tmp_path, size):
+    # №27642: план составляется до загрузки, а Android проверяет размер после неё.
+    cars, apk, kit = make(tmp_path)
+    cached = apk / "MicroG.apk"
+    cached.write_bytes(b"old")
+    (kit / "old.bin").write_bytes(b"old")
+    manifest = {"apk/MicroG.apk": {"size": size},
+                f"cars/{kit.relative_to(cars).as_posix()}/old.bin": {"size": size}}
+    result = flash_plan.plan(request(cars, apk, manifest=manifest, files=[str(kit)], selected_apks=[str(cached)]))
+    assert [item["size"] for item in result["files"]] == [size, size]
+
+
+@pytest.mark.parametrize("entry", [None, {}, {"size": "bad"}, {"size": -1}])
+def test_plan_preserves_local_size_without_usable_manifest_size(tmp_path, entry):
+    cars, apk, _ = make(tmp_path)
+    cached = apk / "cached.apk"
+    cached.write_bytes(b"old")
+    manifest = {"apk/cached.apk": entry} if entry is not None else None
+    result = flash_plan.plan(request(cars, apk, manifest=manifest, selected_apks=[str(cached)]))
+    assert result["files"][0]["size"] == 3
+
+
 # --- flash_writer: серверный план с подписью, запасной встроенный, проверка ответа -----------------------------
 
 @pytest.fixture
