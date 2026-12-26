@@ -14,11 +14,35 @@
   const pillSvg={star:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.2 21 12 17.77 5.8 21 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>',lock:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',done:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',update:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>'};
   const offlineOf=(versions)=>{const s=(versions||[]).filter(Boolean).map(v=>v.offline_state);return s.includes('update')?'update':s.includes('done')?'done':null;};
   function pill(cls,iconName,text,title){const x=n('span','cat-pill '+cls);x.innerHTML=pillSvg[iconName];if(text)x.append(text);if(title)x.title=title;return x;}
+  // Ключ совпадает с путём модификации в каталоге. Пути на ПК и телефоне разные.
+  let carKitModels = new Set();
+  function hasCarKit(v) {
+    return !!v && !v.is_pending && carKitModels.has([v.brand, v.name, v.modification].filter(Boolean).join('/'));
+  }
+  function carKitLabel(versions) {
+    const total = versions.length;
+    const count = versions.filter(hasCarKit).length;
+    if (!count) return '';
+    return count === total ? 'CarKit' : `CarKit · ${count}/${total}`;
+  }
+  function markVersion(row) {
+    const badge = row.querySelector('.cat-carkit');
+    if (hasCarKit(row._version)) {
+      if (!badge) row.querySelector('strong').append(n('span', 'cat-carkit', 'CarKit'));
+    } else if (badge) badge.remove();
+  }
+  function setCarKitModels(models) {
+    carKitModels = new Set(Array.isArray(models) ? models : []);
+    refreshPills(document);
+    document.querySelectorAll('.model-version').forEach(markVersion);
+  }
   function renderPills(b){const copy=b.querySelector('.cat-copy');if(!copy)return;const early=b._early,off=offlineOf(b._offline);const items=[];
+    const carKit = carKitLabel(b._offline || []);
+    if (carKit) items.push(n('span', 'cat-pill cat-carkit', carKit));
     if(early)items.push(pill('cat-pill-early'+(early.locked?' is-locked':''),early.locked?'lock':'star','ранний доступ'));
-    if(off){const stale=off==='update';items.push(pill('cat-pill-offline'+(stale?' is-stale':'')+(early?' is-compact':''),stale?'update':'done',early?'':(stale?'обновить':'офлайн'),stale?'Скачана заранее, на сервере новые файлы — обновить':'Скачана заранее — доступна без интернета'));}
+    if(off){const stale=off==='update',compact=early||carKit;items.push(pill('cat-pill-offline'+(stale?' is-stale':'')+(compact?' is-compact':''),stale?'update':'done',compact?'':(stale?'обновить':'офлайн'),stale?'Скачана заранее, на сервере новые файлы — обновить':'Скачана заранее — доступна без интернета'));}
     let row=copy.querySelector('.cat-pills');if(!items.length){if(row)row.remove();}else{if(!row){row=n('span','cat-pills');copy.querySelector('.cat-name').after(row);}row.replaceChildren(...items);}
-    b.setAttribute('aria-label',`${b._label}. ${early?(early.locked?'Ранний доступ для подписчиков и тестировщиков. ':'Ранний доступ. '):''}${off==='done'?'Скачана заранее. ':off==='update'?'Скачана заранее, есть новые файлы. ':''}${b._meta||'Открыть'}`);}
+    b.setAttribute('aria-label',`${b._label}. ${carKit ? carKit + '. ' : ''}${early?(early.locked?'Ранний доступ для подписчиков и тестировщиков. ':'Ранний доступ. '):''}${off==='done'?'Скачана заранее. ':off==='update'?'Скачана заранее, есть новые файлы. ':''}${b._meta||'Открыть'}`);}
   function refreshPills(root){(root||document).querySelectorAll('.cat-card').forEach(b=>{if(b._offline)renderPills(b);});}
   function card(item){const b=n('button','cat-card cat-'+(item.kind||'model'));b.type='button';const early=item.early;b._early=early||null;b._label=item.name;b._meta=item.meta;b._offline=item.kind==='brand'?null:(item.offline||null);(b._offline||[]).forEach(v=>window.OfflineUI?.track(v));b.append(image(item.image,'','cat-visual',item.kind==='brand'?{kind:'brand',brand:item.name}:null));const copy=n('span','cat-copy');copy.append(n('span','cat-name',item.name),n('span','cat-meta',item.meta||''));if(early){b.classList.add('cat-early');b.classList.toggle('is-locked',!!early.locked);}b.append(copy);renderPills(b);const foot=n('span','cat-foot');(item.colors||[]).filter(c=>statusNames[c]).forEach(c=>{const dot=n('i','cat-dot cat-dot-'+c);dot.title=statusNames[c];dot.setAttribute('aria-label',statusNames[c]);foot.append(dot)});if(item.kind!=='brand')foot.append(early?.locked?lockIcon():icon('chevron'));b.append(foot);b.addEventListener('click',item.onClick);return b;}
   function detail({brand,group,src,heroSrc,versions,onOpen,onLocked,selectedKey}){
@@ -27,7 +51,7 @@
     const wrap=n('section','model-detail');let hero=makeHero();const title=n('h1','model-detail-title',`${brand} ${group}`.trim());const earlyTag=n('span','model-early-tag','★ ранний доступ');title.append(earlyTag);wrap.append(title,hero);
     const open=n('button','accent model-open');open.type='button';const actions=n('div','model-actions');const offline=n('button','model-offline');offline.type='button';offline.hidden=true;const apkcat=n('button','model-offline model-apkcat');apkcat.type='button';apkcat.hidden=true;actions.append(open,offline,apkcat);const syncOffline=()=>{if(window.OfflineUI){OfflineUI.bind(chosen,offline);OfflineUI.bindCatalog?.(apkcat);}};
     const syncEarly=()=>{const locked=!!chosen?.early_locked;wrap.classList.toggle('is-early-locked',locked);open.classList.toggle('accent',!locked);open.classList.toggle('model-open-early',locked);open.replaceChildren(...(locked?[lockIcon(),earlyOpenText()]:[icon('book'),n('span','','Открыть инструкцию'),icon('chevron')]));earlyTag.hidden=!(chosen?.early_open_at&&!locked);};
-    versions.forEach(v=>{const row=n('label','model-version');const input=n('input');input.type='radio';input.name='model-version';input.value=v.key;input.checked=v===chosen;const text=n('span','');text.append(n('strong','',v.modification||'Основная версия'));if(statusNames[v.status_color])text.append(n('small','version-state '+v.status_color,statusNames[v.status_color]));if(v.submission_status_label)text.append(n('small','version-state submission-'+v.submission_status,v.submission_status_label));const preview=image(v.logo||src,'','version-visual');row.append(input,preview,text);input.addEventListener('change',()=>{chosen=v;syncEarly();syncOffline();if(window.Catalog09?.transition){Catalog09.transition(hero,{kind:'model',brand,model:group,modification:v.modification||'',selectionKey:v.key,original:v.logo||src,heroSrc:v.hero||heroSrc||'',alt:group})}else{const next=makeHero();hero.replaceWith(next);hero=next}});choices.append(row)});
+    versions.forEach(v=>{const row=n('label','model-version');const input=n('input');input.type='radio';input.name='model-version';input.value=v.key;input.checked=v===chosen;const text=n('span','');text.append(n('strong','',v.modification||'Основная версия'));if(statusNames[v.status_color])text.append(n('small','version-state '+v.status_color,statusNames[v.status_color]));if(v.submission_status_label)text.append(n('small','version-state submission-'+v.submission_status,v.submission_status_label));const preview=image(v.logo||src,'','version-visual');row.append(input,preview,text);row._version=v;markVersion(row);input.addEventListener('change',()=>{chosen=v;syncEarly();syncOffline();if(window.Catalog09?.transition){Catalog09.transition(hero,{kind:'model',brand,model:group,modification:v.modification||'',selectionKey:v.key,original:v.logo||src,heroSrc:v.hero||heroSrc||'',alt:group})}else{const next=makeHero();hero.replaceWith(next);hero=next}});choices.append(row)});
     syncEarly();wrap.append(choices);open.disabled=!chosen;open.addEventListener('click',()=>chosen?.early_locked?(onLocked||(()=>{}))(chosen):onOpen(chosen));wrap.append(actions);syncOffline();return wrap;
   }
   // Кнопка закрытой модели — в две строки: «Ранний доступ» и мельче «для подписчиков и тестировщиков» (одной строкой
@@ -59,5 +83,5 @@
     const bar=root.querySelector('progress');if(bar&&event.total>0){bar.max=event.total;bar.value=event.completed;}
     const title=root.querySelector('.run-status h2');if(title&&event.total>0)title.textContent=`Установка · ${event.completed} из ${event.total}`;
   }
-  window.CatalogUI={card,detail,earlyAccessParagraphs,refreshPills};window.LabUI={n,icon,summary,busy,reader,progress};
+  window.CatalogUI={card,detail,earlyAccessParagraphs,refreshPills,setCarKitModels};window.LabUI={n,icon,summary,busy,reader,progress};
 })();

@@ -47,3 +47,13 @@
 .cat-card .cat-pill-early svg { width: 10px; height: 10px; }
 .cat-card .cat-pill.is-compact { gap: 0; padding: 1px 4px; }
 .cat-card .cat-pill.is-compact svg { width: 10px; height: 10px; }
+
+/* CarKit виден и в общем списке, и у конкретной модификации. */
+.cat-card .cat-pill.cat-carkit, .model-version .cat-carkit {
+  display: inline-flex; vertical-align: middle; align-items: center;
+  border: 1px solid #75c9ff59; border-radius: 999px; padding: 1px 7px;
+  background: #55afff1f; color: #9cd9ff;
+  font-size: 11px; font-weight: 700; line-height: 1.4; white-space: nowrap;
+}
+.model-version .cat-carkit { margin-left: 7px; }
+.cat-card .cat-pills { flex-wrap: wrap; }

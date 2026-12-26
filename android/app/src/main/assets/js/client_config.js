@@ -83,6 +83,10 @@
     apply,
   };
 
+  if (window.CatalogUI?.setCarKitModels) {
+    listeners.push(() => window.CatalogUI.setCarKitModels(window.ClientConfig.setting("carkit_models", [])));
+  }
+
   function load() {
     if (window.AndroidBridge) {
       try { apply(window.Bridge.call("client_config", {})); } catch (err) { /* нет копии — встроенные правила */ }
