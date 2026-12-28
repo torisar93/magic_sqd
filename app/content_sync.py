@@ -24,6 +24,7 @@ import http.client
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
 import urllib.error
@@ -346,12 +347,12 @@ def download_file(base_url: str, remote_path: str, dest: Path,
     """Скачивает один файл в dest (атомарно — через .part)."""
     url = f"{base_url}/{_encode_path(remote_path)}"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    # Своё имя .part у каждого скачивания: две синхронизации одной папки (инструкция открывается, пока идёт проверка
-    # обновлений) писали в один «картинка.png.part» — первая его переименовывала, вторая падала WinError 2
-    # «не удается найти … .part» (№17583, ПК 1.1.25). Теперь каждая подменяет итоговый файл своим целым .part.
-    tmp_dest = dest.with_name(f"{dest.name}.{os.getpid()}-{threading.get_ident()}.part")
+    # Длинное имя прошивки с суффиксом .pid-tid.part упиралось в MAX_PATH (№29027, №29031).
+    # Отдельный файл для каждой загрузки (№17583), в той же папке для атомарной замены.
+    tmp = tempfile.NamedTemporaryFile(dir=dest.parent, prefix="", suffix=".part", delete=False)
+    tmp_dest = Path(tmp.name)
     try:
-        with open_url(url, timeout=60) as resp, open(tmp_dest, "wb") as f:
+        with tmp as f, open_url(url, timeout=60) as resp:
             try:
                 total_bytes = int(resp.headers.get("Content-Length") or 0)
             except ValueError:
@@ -384,6 +385,9 @@ def download_file(base_url: str, remote_path: str, dest: Path,
             if total_bytes and received != total_bytes:
                 raise ContentSyncError(
                     f"Скачано {received} из {total_bytes} байт — соединение оборвалось")
+        if catalog_key.is_configured() and catalog_key.is_encrypted_path(remote_path):
+            tmp_dest.write_bytes(catalog_key.encrypt_bytes(tmp_dest.read_bytes()))
+        _replace_with_retry(tmp_dest, dest)
     except (urllib.error.HTTPError, urllib.error.URLError) as exc:
         tmp_dest.unlink(missing_ok=True)
         raise ContentSyncError(f"Ошибка скачивания {remote_path}: {exc}") from exc
@@ -396,11 +400,6 @@ def download_file(base_url: str, remote_path: str, dest: Path,
     except BaseException:
         tmp_dest.unlink(missing_ok=True)
         raise
-    # Собственные файлы модели (спека, скрипты, инструкции — catalog_key.is_encrypted_path) храним
-    # зашифрованными ключом этой установки; без ключа (запуск из исходников) — как есть.
-    if catalog_key.is_configured() and catalog_key.is_encrypted_path(remote_path):
-        tmp_dest.write_bytes(catalog_key.encrypt_bytes(tmp_dest.read_bytes()))
-    _replace_with_retry(tmp_dest, dest)
     if mtime is not None:
         # Штампуем mtime сервера на локальный файл — это то, с чем следующий
         # sync сравнит manifest.json (см. _is_stale), а не время скачивания.
@@ -991,7 +990,7 @@ def prune_model_stale_files(base_dir: Path, model_dir: Path, manifest: dict[str,
         if not root.is_dir():
             continue
         for path in sorted(root.rglob("*")):
-            # .part — идущая сейчас докачка: download_file сам её подменит или перезапишет
+            # .part может принадлежать параллельной загрузке.
             if not path.is_file() or path.name.endswith(".part"):
                 continue
             # Переподписанная копия (у Android рядом с APK: X_resigned.apk) живёт, пока жив свой исходный APK

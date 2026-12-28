@@ -7,7 +7,7 @@ from __future__ import annotations
 import importlib
 import sys
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -62,6 +62,35 @@ def test_pc_parallel_downloads_of_one_file_both_succeed(tmp_path, monkeypatch):
     assert _race(content_sync, monkeypatch, dest) == []
     assert dest.read_bytes() == BODY
     assert not list(dest.parent.glob("*.part"))
+
+
+@pytest.mark.parametrize("version,language,filename", [
+    ("02.13.00", "Arabic", "arabic_qirui_arabic_wwliu10_custom_patch_wwliu10_20251125_bbca.bin"),
+    ("02.09.00", "Spanish", "spanish_single_test_qr_0703_custom_patch_ssyan2_20230703_e0bb.bin"),
+], ids=["02.13.00", "02.09.00"])
+def test_pc_short_part_for_tiggo_firmware(tmp_path, monkeypatch, version, language, filename):
+    """№29027, №29031. Проверяем длину пути из лога и на ПК с включёнными длинными путями."""
+    from app import content_sync
+
+    remote = (f"cars/Chery/Tiggo 8 Pro Max/Рест/usb_files/step_2/"
+              f"703000765AA — SW {version} (Dreamline, Ultimate)/vr/iflytek/res/SRRes/Res{language}/esr/{filename}")
+    installed = PureWindowsPath(r"C:\Users\user\AppData\Local\Programs\Magic SQD") / remote
+    assert len(str(installed)) == 245
+    dest = tmp_path / filename
+    dest.write_bytes(b"old")
+    monkeypatch.setattr(content_sync, "open_url", lambda url, timeout: _Resp(threading.Barrier(1)))
+    parts = set()
+
+    def check_part(done, total):
+        part, = tmp_path.glob("*.part")
+        parts.add(part.name)
+        assert len(str(installed.with_name(part.name))) < len(str(installed)) < 260
+        assert dest.read_bytes() == b"old"
+
+    content_sync.download_file("https://example.invalid/content", remote, dest, on_progress=check_part)
+    assert len(parts) == 1
+    assert dest.read_bytes() == BODY
+    assert not list(tmp_path.glob("*.part"))
 
 
 @pytest.fixture
